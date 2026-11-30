@@ -40,6 +40,7 @@ import {
 import { ondemandEntity } from './ondemand.ts';
 import { runAllAutomations, runAutomationTask } from './automations.ts';
 import { seedRadios, syncRadio } from './radios.ts';
+import { sortifyRemind } from './sortify.ts';
 
 /**
  * Album-track overflow is seeded implicitly: `sync:albums-batch` enqueues a
@@ -129,6 +130,9 @@ export const taskList: TaskList = {
 	// Song radios, for the DJ tab: one per library recording, refreshed monthly.
 	'radio:seed': seedRadios,
 	'radio:sync': syncRadio,
+
+	// Sortify's weekly reminder of newly liked songs to sort.
+	'sortify:remind': sortifyRemind,
 
 	// Maintenance
 	'maintenance:rate-recover': rateRecover,

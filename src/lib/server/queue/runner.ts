@@ -70,6 +70,9 @@ export async function startWorker(): Promise<void> {
 				// Every finished sync seeds the song radios too; this catches the
 				// days a sync never finishes.
 				'40 5 * * * radio:seed ?jobKey=radio-seed',
+				// Sortify's reminder of the week's newly liked songs, Saturday
+				// morning (UTC), after the night's sync has brought them in.
+				'0 9 * * 6 sortify:remind ?jobKey=sortify-remind&fill=6h',
 				// AIMD ramp back toward the target request rate.
 				'* * * * * maintenance:rate-recover ?jobKey=rate-recover',
 				'*/5 * * * * maintenance:watchdog ?jobKey=watchdog',

@@ -317,6 +317,10 @@ everything here they are unauthenticated, because the host is tailnet-only.
 | `GET /api/sortify/sort/playlists[/{id}]` | Every eligible playlist with how many songs wait for it / the best candidates for one |
 | `POST /api/sortify/sort/playlists/{id}/judge`, `…/dismissals` | The model judges thirty candidates for one playlist / `{song}` "not here" |
 | `GET`/`POST /api/sortify/sort/ideas`, `DELETE …/ideas/{id}` | Proposed new playlists for the songs that fit nowhere / propose more / dismiss one |
+| `GET /api/sortify/inbox` | The newly liked songs: liked in the last 30 days, in no eligible playlist, not reviewed, newest first, whatever their plays, each with suggestions and what to tick |
+| `POST /api/sortify/inbox/accept` | `{digest}` or `{songs}`: add each song to its ticked playlists, without turning the rest down |
+| `POST /api/sortify/inbox/remind` | `{everything?}`: send the weekly reminder now (below) |
+| `POST /api/sortify/devices`, `DELETE …/devices/{token}` | `{token, environment}`: a phone that wants the reminder / no longer does |
 | `GET /api/sortify/player[/devices]` | Spotify Connect: what is playing, and where it could |
 | `PUT /api/sortify/player/play\|pause\|resume\|seek` | `{track, position_ms, device}` |
 | `GET /api/sortify/player/wake?redirect=` | The link that starts Spotify on the phone (below) |
@@ -380,6 +384,20 @@ a song that was just sorted. What it does not do is claim the playlist is
 synced: `items_synced_snapshot_id` stays at what the last sync read, so the
 next one sees Spotify's snapshot moved, re-reads that playlist and replaces the
 rows with Spotify's own — picking up anything else changed in it meanwhile.
+
+**Once a week Sortify is told what was liked.** `sortify:remind` runs on
+Saturday at 09:00 UTC, after the night's sync. It asks the model about every
+song in the inbox it has not seen, so the suggestions are ready before the
+phone opens, then sends each registered phone (`sortify_devices`) a push over
+APNs: how many songs were liked since the last reminder and how many have a
+playlist picked out. A reminder with picks carries an "Accept picks" action,
+which posts the reminder's id to `/inbox/accept`; `sortify_digests` remembers
+which songs it named, so accepting adds exactly those and nothing liked since.
+A reminder is recorded only once a phone took it, so a week that reached no
+phone is told the next time. The push is signed with the team's key
+(`APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID`, the same key Deckhand's engine
+uses); without it the job does nothing. A phone APNs no longer knows is
+forgotten.
 
 **Playback stays on the phone; control does not.** Sortify plays the song on
 screen in the phone's Spotify app through Spotify Connect, driven from here
@@ -669,7 +687,7 @@ db/sql/post/       fallback_key, rate limiter, refresh_canonical, refresh_librar
                    refresh_album_groups, refresh_plays, mcp_role, sortify,
                    engine (the deckhand role and the engine's views)
 src/lib/server/    db/ spotify/ ingest/ import/ queue/ stats/ entities/
-                   playlists/ mcp/ sortify/ engine/ (what the engine asks of Spotidata)
+                   playlists/ mcp/ sortify/ push/ (APNs) engine/ (what the engine asks of Spotidata)
 engine/            Deckhand's engine, a Cargo workspace: server/ (the binary,
                    its migrations/) and model/ (the manifest the apps read)
 src/lib/charts/    d3 computes, Svelte renders — no d3-selection

@@ -7,6 +7,7 @@ import { PLAYLIST_WRITE_SCOPES, readAuthState } from '../spotify/auth.ts';
 import { cardCacheSize, models, spend } from './ai.ts';
 import { isAvailable } from './openrouter.ts';
 import { missingPlaybackScopes } from './player.ts';
+import { reminderStatus } from './inbox.ts';
 
 /**
  * What the app needs to know before anything else: whose account this is,
@@ -14,7 +15,7 @@ import { missingPlaybackScopes } from './player.ts';
  * and how the model is set up.
  */
 export async function sortifyStatus(origin: string) {
-	const [auth, me, synced, run, ai, spent, cards, liked] = await Promise.all([
+	const [auth, me, synced, run, ai, spent, cards, liked, reminders] = await Promise.all([
 		readAuthState(),
 		getMe(),
 		query<{ at: string | null }>(sql`
@@ -25,7 +26,8 @@ export async function sortifyStatus(origin: string) {
 		models(),
 		spend(),
 		cardCacheSize(),
-		query<{ n: number }>(sql`select count(*)::int as n from saved_tracks where removed_at is null`)
+		query<{ n: number }>(sql`select count(*)::int as n from saved_tracks where removed_at is null`),
+		reminderStatus()
 	]);
 	const held = new Set((auth?.scope ?? '').split(/\s+/).filter(Boolean));
 	const playlistMissing = PLAYLIST_WRITE_SCOPES.filter((s) => !held.has(s));
@@ -40,6 +42,7 @@ export async function sortifyStatus(origin: string) {
 		},
 		sync: { last_completed_at: synced[0]?.at ?? null, running: run !== null },
 		liked_songs: liked[0]?.n ?? 0,
+		reminders,
 		ai: {
 			available: isAvailable(),
 			card_model: ai.cardModel,

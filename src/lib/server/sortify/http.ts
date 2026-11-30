@@ -11,6 +11,7 @@ import { OpenRouterError, OpenRouterUnavailable } from './openrouter.ts';
 import { NoDevice, PlaybackScopeError, PLAYBACK_SCOPES } from './player.ts';
 import { NotEnoughSongs } from './sort.ts';
 import { NotYourPlaylist } from './writes.ts';
+import { UnknownDigest } from './inbox.ts';
 import { PLAYLIST_WRITE_SCOPES } from '../spotify/auth.ts';
 
 /**
@@ -71,6 +72,7 @@ export function failure(err: unknown, origin: string): Response {
 	}
 	if (err instanceof NotYourPlaylist) return apiError(403, 'not_owned', err.message);
 	if (err instanceof NotEnoughSongs) return apiError(409, 'not_enough_songs', err.message);
+	if (err instanceof UnknownDigest) return apiError(404, 'not_found', err.message);
 	if (err instanceof OpenRouterUnavailable) return apiError(503, 'model_unavailable', err.message);
 	if (err instanceof OpenRouterError) return apiError(502, 'model', err.message);
 	throw err;

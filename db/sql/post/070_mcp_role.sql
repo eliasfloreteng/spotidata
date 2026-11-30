@@ -32,5 +32,9 @@ GRANT USAGE ON SCHEMA spotidata TO spotidata_mcp;
 -- context is the one row here that would actually hurt.
 REVOKE ALL ON auth_tokens, auth_states FROM spotidata_mcp;
 
+-- Nor are the phones' push tokens: anyone holding one, with the team's key,
+-- can put a notification on that phone.
+REVOKE ALL ON sortify_devices FROM spotidata_mcp;
+
 -- graphile_worker is never granted: the queue's internals are noise to an
 -- analytics client and its functions are all mutating.

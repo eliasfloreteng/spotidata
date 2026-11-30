@@ -149,6 +149,17 @@ export const config = {
 		timeoutMs: int('DECKHAND_TIMEOUT_MS', 10_000)
 	},
 
+	/**
+	 * Push notifications to the apps, through APNs with the team's token key
+	 * (a `.p8`; the same one Deckhand's engine sends with). Optional: without
+	 * it nothing is sent, and Sortify's weekly reminder stays quiet.
+	 */
+	apns: {
+		keyPath: process.env.APNS_KEY ?? '',
+		keyId: process.env.APNS_KEY_ID ?? '',
+		teamId: process.env.APNS_TEAM_ID ?? ''
+	},
+
 	isProduction: process.env.NODE_ENV === 'production'
 };
 

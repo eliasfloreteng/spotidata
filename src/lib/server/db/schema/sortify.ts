@@ -138,3 +138,35 @@ export const sortifyAiRequests = table(
 	},
 	(t) => [check('sortify_ai_requests_kind', sql`${t.kind} in ('card','songs','playlist','ideas')`)]
 );
+
+/**
+ * Phones that want the weekly reminder, by APNs device token. `environment`
+ * says which APNs host the token belongs to: a build installed from Xcode
+ * registers with the sandbox, an ad hoc or TestFlight build with production.
+ */
+export const sortifyDevices = table(
+	'sortify_devices',
+	{
+		token: text().primaryKey(),
+		environment: text().$type<'development' | 'production'>().notNull(),
+		createdAt: tsNow(),
+		updatedAt: tsNow()
+	},
+	(t) => [check('sortify_devices_environment', sql`${t.environment} in ('development','production')`)]
+);
+
+/**
+ * Each weekly reminder: the songs liked since the one before that it told the
+ * phone about, and how many of them had a playlist picked out. The newest
+ * one's `created_at` is where the next looks from, and accepting from the
+ * notification applies the picks for exactly these songs.
+ */
+export const sortifyDigests = table('sortify_digests', {
+	id: uuid().primaryKey().defaultRandom(),
+	songKeys: text().array().notNull(),
+	/** Songs with at least one strong suggestion when it was sent. */
+	picked: integer().notNull(),
+	/** Phones APNs accepted it for. */
+	delivered: integer().notNull(),
+	createdAt: tsNow()
+});

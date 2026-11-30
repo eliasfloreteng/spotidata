@@ -46,7 +46,7 @@ export interface Context {
 	candidates: Candidate[];
 }
 
-async function context(minPlays: number): Promise<Context> {
+export async function context(minPlays: number): Promise<Context> {
 	const [snapshot, ai, decisions] = await Promise.all([getSnapshot(), loadAiState(), loadDecisions()]);
 	return contextFrom(snapshot, ai, decisions, minPlays);
 }
@@ -102,6 +102,10 @@ function reason(s: Suggestion): string | undefined {
 	if (s.ai?.why) return s.ai.why;
 	return s.objective?.reasons.length ? s.objective.reasons.join(' · ') : undefined;
 }
+
+/** The playlists to tick before the user looks: up to three strong suggestions. */
+export const picks = (ctx: Context, c: Candidate): string[] =>
+	suggestionsFor(ctx, c).filter(isStrong).slice(0, 3).map((s) => s.playlistId);
 
 const fitOf = (c: Candidate, id: string) => c.fits.find((f) => f.playlistId === id);
 
@@ -177,7 +181,7 @@ function suggestionJson(s: Suggestion): SuggestionJson {
 	};
 }
 
-async function render(ctx: Context, list: Candidate[], suggestions = (c: Candidate) => suggestionsFor(ctx, c)) {
+export async function render(ctx: Context, list: Candidate[], suggestions = (c: Candidate) => suggestionsFor(ctx, c)) {
 	const tracks = new Map((await tracksByIds(list.map((c) => c.trackId))).map((t) => [t.id, t]));
 	return list
 		.filter((c) => tracks.has(c.trackId))
@@ -247,6 +251,15 @@ export interface ApplyRow {
 	playlists: string[];
 }
 
+export interface ApplyOptions {
+	/**
+	 * Turn down the suggestions left unticked, so they are never offered again.
+	 * Right when the user looked at them; not when they accepted the picks
+	 * without looking.
+	 */
+	dismissRest?: boolean;
+}
+
 export interface ApplyResult {
 	songs: number;
 	adds: number;
@@ -259,7 +272,11 @@ export interface ApplyResult {
  * unticked, and marks the songs reviewed. Turning down is what makes the next
  * page better: that song is never offered to that playlist again.
  */
-export async function apply(rows: ApplyRow[], minPlays: number): Promise<ApplyResult> {
+export async function apply(
+	rows: ApplyRow[],
+	minPlays: number,
+	{ dismissRest = true }: ApplyOptions = {}
+): Promise<ApplyResult> {
 	const ctx = await context(minPlays);
 	const byPlaylist = new Map<string, string[]>();
 	const added = new Map<string, Set<string>>();
@@ -283,7 +300,7 @@ export async function apply(rows: ApplyRow[], minPlays: number): Promise<ApplyRe
 
 	await db.transaction(async (tx) => {
 		for (const c of found) {
-			for (const s of suggestionsFor(ctx, c, 8)) {
+			for (const s of dismissRest ? suggestionsFor(ctx, c, 8) : []) {
 				if (added.get(c.song)?.has(s.playlistId)) continue;
 				await tx.execute(sql`
 					insert into sortify_dismissals (song_key, playlist_id) values (${c.song}, ${s.playlistId})

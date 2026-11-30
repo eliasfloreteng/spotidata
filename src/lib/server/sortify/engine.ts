@@ -77,6 +77,8 @@ export interface Candidate {
 	features: SongFeatures;
 	/** The copy to add and to play: the most recently liked one. */
 	trackId: string;
+	/** Epoch ms that copy was liked. */
+	likedAt: number;
 	/** Eligible playlists already holding this song. */
 	inPlaylists: string[];
 	/** Higher means more listened to and more left out. */
@@ -87,7 +89,10 @@ export interface Candidate {
 export interface Snapshot {
 	profiles: PlaylistProfile[];
 	profileById: Map<string, PlaylistProfile>;
-	/** Every liked song played at least once, best first; filter by plays for a threshold. */
+	/**
+	 * Every liked song, best first; filter by plays for a threshold. One never
+	 * played ranks last, and is here for the reminder of newly liked songs.
+	 */
 	candidates: Candidate[];
 	candidateBySong: Map<string, Candidate>;
 	/** Owned playlist → recordings, for "is this song already there" outside the eligible set. */
@@ -108,7 +113,7 @@ export const DEFAULT_ENGINE: EngineOptions = { genres: true };
 export interface LibraryData {
 	recordings: Map<string, SongFeatures>;
 	/** Liked songs, newest first. */
-	liked: Array<{ trackId: string; recording: string }>;
+	liked: Array<{ trackId: string; recording: string; likedAt: number }>;
 	/** Owned playlist → its recordings in playlist order. */
 	members: Map<string, string[]>;
 	playlists: CatalogPlaylist[];
@@ -163,8 +168,9 @@ export async function loadLibrary(options: EngineOptions = DEFAULT_ENGINE): Prom
 			     from canonical_track_artists cta
 			     join library_canonical lc on lc.canonical_track_id = cta.canonical_track_id)
 		`),
-		query<{ track_id: string; recording: string }>(sql`
-			select s.track_id, st.canonical_track_id as recording
+		query<{ track_id: string; recording: string; liked_at: number }>(sql`
+			select s.track_id, st.canonical_track_id as recording,
+			       (extract(epoch from s.added_at) * 1000)::bigint as liked_at
 			  from saved_tracks s
 			  join spotify_tracks st on st.id = s.track_id
 			 where s.removed_at is null and st.canonical_track_id is not null
@@ -224,7 +230,7 @@ export async function loadLibrary(options: EngineOptions = DEFAULT_ENGINE): Prom
 
 	return {
 		recordings,
-		liked: likedRows.map((l) => ({ trackId: l.track_id, recording: l.recording })),
+		liked: likedRows.map((l) => ({ trackId: l.track_id, recording: l.recording, likedAt: l.liked_at })),
 		members,
 		playlists,
 		artistGenres
@@ -423,12 +429,12 @@ export function buildSnapshot({ data, holdOut }: BuildInput): Snapshot {
 	for (const [id, recs] of data.members) ownedMembers.set(id, new Set(recs));
 
 	// Liked songs newest first, so the representative copy of a song is the latest one liked.
-	const groups = new Map<string, Array<{ trackId: string; features: SongFeatures }>>();
+	const groups = new Map<string, Array<{ trackId: string; likedAt: number; features: SongFeatures }>>();
 	for (const l of data.liked) {
 		const features = data.recordings.get(l.recording);
 		if (!features) continue;
 		const list = groups.get(features.song) ?? [];
-		list.push({ trackId: l.trackId, features });
+		list.push({ trackId: l.trackId, likedAt: l.likedAt, features });
 		groups.set(features.song, list);
 	}
 
@@ -439,14 +445,13 @@ export function buildSnapshot({ data, holdOut }: BuildInput): Snapshot {
 		const seen = new Set<string>();
 		const distinct = copies.map((c) => c.features).filter((f) => !seen.has(f.recording) && seen.add(f.recording));
 		const plays = distinct.reduce((s, f) => s + f.plays, 0);
-		if (plays < 1) continue;
 		const skips = distinct.reduce((s, f) => s + f.skips, 0);
 		const lastPlayed = Math.max(...distinct.map((f) => f.lastPlayed ?? -Infinity));
 		const holding = profiles.filter((p) => distinct.some((f) => profileContains(p, f)));
 
 		const months = Number.isFinite(lastPlayed) ? (now - lastPlayed) / (30 * 86_400_000) : 36;
 		const recency = 0.4 + 0.6 * Math.exp(-months / 24);
-		const skipFactor = plays / (plays + 0.5 * skips);
+		const skipFactor = plays > 0 ? plays / (plays + 0.5 * skips) : 0;
 		const care = Math.log2(1 + plays) * recency * skipFactor;
 		const leftOut = [1, 0.3, 0.12, 0.05][Math.min(holding.length, 3)]!;
 
@@ -455,6 +460,7 @@ export function buildSnapshot({ data, holdOut }: BuildInput): Snapshot {
 			song,
 			features: { ...rep.features, plays, skips },
 			trackId: rep.trackId,
+			likedAt: rep.likedAt,
 			inPlaylists: holding.map((p) => p.id),
 			priority: care * leftOut,
 			fits: fitsFor(rep.features, open, weights).slice(0, 16)
