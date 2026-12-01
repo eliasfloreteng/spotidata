@@ -13,6 +13,7 @@
 	import type { Activity, EngineDownload, KeptPlaylist, SpotifyStatus } from '$lib/server/engine/client.ts';
 	import type { Queue } from '$lib/server/engine/queue.ts';
 	import { untrack } from 'svelte';
+	import AddFiles from './AddFiles.svelte';
 
 	let { data, form } = $props();
 
@@ -118,7 +119,8 @@
 		<h1>Downloads</h1>
 		<p class="muted">
 			Deckhand's engine gets lossless copies of the tracks you ask for, and of the playlists it keeps,
-			into the music folder that Syncthing puts on the DJ stick. It only ever adds files.
+			into the music folder that Syncthing puts on the DJ stick, and files the ones you add yourself. It
+			only ever adds files.
 		</p>
 	</div>
 	<SearchBox value={data.q} placeholder="Find a track to download" />
@@ -455,7 +457,7 @@
 							</td>
 							<td class="muted xs wide-only file">{d.file ?? '—'}</td>
 							<td class="muted xs wide-only nowrap">
-								{d.source === 'library' ? 'already in the folder' : (d.source ?? '—')}{#if d.quality}<div class="faint">{d.quality}</div>{/if}
+								{d.source === 'library' ? 'already in the folder' : d.source === 'file' ? 'your file' : (d.source ?? '—')}{#if d.quality}<div class="faint">{d.quality}</div>{/if}
 							</td>
 							<td class="r muted xs nowrap">{when(d.updated_ms)}</td>
 						</tr>
@@ -512,6 +514,8 @@
 		</section>
 
 		<div class="side">
+			<AddFiles />
+
 			<section class="card">
 				<h2>Filing</h2>
 				<form method="POST" action="?/settings" use:enhance={reload} class="setting">

@@ -159,15 +159,11 @@ export interface Activity {
 	detail?: string;
 }
 
-async function call<T>(method: string, path: string, body?: unknown, timeoutMs = config.engine.timeoutMs): Promise<T> {
+/** Sends a request to the engine, turning a failure or a refusal into the errors above. */
+async function send(path: string, init: RequestInit, timeoutMs: number): Promise<Response> {
 	let res: Response;
 	try {
-		res = await fetch(`${config.engine.url}${path}`, {
-			method,
-			headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-			body: body === undefined ? undefined : JSON.stringify(body),
-			signal: AbortSignal.timeout(timeoutMs)
-		});
+		res = await fetch(`${config.engine.url}${path}`, { ...init, signal: AbortSignal.timeout(timeoutMs) });
 	} catch (err) {
 		const why = err instanceof Error && err.name === 'TimeoutError' ? 'did not answer in time' : 'is not reachable';
 		throw new EngineUnavailable(`Deckhand's engine ${why}.`, { cause: err });
@@ -179,6 +175,19 @@ async function call<T>(method: string, path: string, body?: unknown, timeoutMs =
 		const text = (await res.text()).trim();
 		throw new EngineRefused(res.status, text || (res.status === 404 ? 'The engine does not know it.' : res.statusText));
 	}
+	return res;
+}
+
+async function call<T>(method: string, path: string, body?: unknown, timeoutMs = config.engine.timeoutMs): Promise<T> {
+	const res = await send(
+		path,
+		{
+			method,
+			headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+			body: body === undefined ? undefined : JSON.stringify(body)
+		},
+		timeoutMs
+	);
 	if (res.status === 202 || res.status === 204) return undefined as T;
 	return (await res.json()) as T;
 }
@@ -190,6 +199,37 @@ export const engineDownloads = () => call<EngineDownloads>('GET', '/api/download
 export const queueDownload = (track: CatalogTrack) => call<EngineDownload>('POST', '/api/downloads', { track });
 
 export const retryDownload = (id: number) => call<EngineDownload>('POST', `/api/downloads/${id}/retry`);
+
+/** What filing a file of your own did. */
+export interface Imported {
+	/** The file in the music folder that holds it. */
+	file: string;
+	/** False when the folder had the recording already (the same file, or the same ISRC). */
+	added: boolean;
+	/** Its entry among the downloads, when it was added. */
+	download?: EngineDownload;
+}
+
+/**
+ * Files an audio file of your own in the music folder, as the apps do: the
+ * engine checks that the decks play it, leaves it out when the folder holds
+ * the same file or ISRC, and files it like a download. `body` is streamed
+ * through, never held; the engine refuses (422) what it can't file, saying why.
+ */
+export const importFile = async (name: string, body: ReadableStream<Uint8Array>) =>
+	(await (
+		await send(
+			`/api/imports?name=${encodeURIComponent(name)}`,
+			{
+				method: 'POST',
+				headers: { 'content-type': 'application/octet-stream' },
+				body,
+				// Node's fetch streams a request body only when told to.
+				duplex: 'half'
+			} as RequestInit,
+			config.engine.importTimeoutMs
+		)
+	).json()) as Imported;
 
 /** Stops a download under way, or forgets a finished one. */
 export const removeDownload = (id: number) => call<void>('DELETE', `/api/downloads/${id}`);

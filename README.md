@@ -571,8 +571,10 @@ engine's to write:
 | `POST /api/downloads/{id}/retry`, `DELETE /api/downloads/{id}` | try again / stop, or forget a finished one |
 | `GET /api/downloads/queue` | the engine's queue, for `/downloads` to follow |
 | `PUT /api/downloads/playlists/{id}` | `{kept}`: keep a playlist on the stick, or stop |
+| `POST /api/downloads/imports?name=` | a file of your own as the body, streamed through to the engine's `/api/imports` |
 
-Files you already have go in from the apps (`POST /api/imports`): checked to
+Files you already have go in from the apps, or dropped on `/downloads` (files
+or whole folders, sent one at a time), through `POST /api/imports`: checked to
 play on the decks (FLAC, AIFF, WAV, MP3, M4A), skipped when the folder holds
 the same file or ISRC, and filed like a download. Settings › Downloads ›
 Convert to AIFF files FLAC as AIFF from then on, decoded in Rust to the same

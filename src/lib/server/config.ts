@@ -146,7 +146,9 @@ export const config = {
 	 */
 	engine: {
 		url: (process.env.DECKHAND_URL || 'http://127.0.0.1:8797').replace(/\/+$/, ''),
-		timeoutMs: int('DECKHAND_TIMEOUT_MS', 10_000)
+		timeoutMs: int('DECKHAND_TIMEOUT_MS', 10_000),
+		/** A file of your own, from the first byte through to filed: it streams through as it arrives. */
+		importTimeoutMs: int('DECKHAND_IMPORT_TIMEOUT_MS', 15 * 60_000)
 	},
 
 	/**
