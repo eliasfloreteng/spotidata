@@ -231,6 +231,9 @@ export const importFile = async (name: string, body: ReadableStream<Uint8Array>)
 		)
 	).json()) as Imported;
 
+/** An analysis or artwork blob of the engine's, by its hash: immutable. */
+export const engineBlob = (hash: string) => send(`/api/blobs/${hash}`, { method: 'GET' }, config.engine.timeoutMs);
+
 /** Stops a download under way, or forgets a finished one. */
 export const removeDownload = (id: number) => call<void>('DELETE', `/api/downloads/${id}`);
 

@@ -16,6 +16,7 @@ import {
 	type SpotifyStatus
 } from '$lib/server/engine/client.ts';
 import { statusesFor } from '$lib/server/engine/downloads.ts';
+import { searchFolder, type FolderTrack } from '$lib/server/engine/folder.ts';
 import { read, readQueue } from '$lib/server/engine/queue.ts';
 import { searchCatalog, type CatalogTrack } from '$lib/server/engine/search.ts';
 import { searchParam } from '$lib/server/entities/shared.ts';
@@ -24,11 +25,13 @@ import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ url }) => {
 	const q = searchParam(url);
-	const [queue, activity, found] = await Promise.all([
+	const [queue, activity, found, folder] = await Promise.all([
 		readQueue(),
 		read<Activity[]>(() => spotifyActivity(30)),
 		// Get Music: Spotify's catalog, as the apps search it.
-		q ? searchCatalog(q, 30).catch(() => null) : Promise.resolve([] as CatalogTrack[])
+		q ? searchCatalog(q, 30).catch(() => null) : Promise.resolve([] as CatalogTrack[]),
+		// And the folder itself, which holds files Spotify has never heard of.
+		q ? searchFolder(q) : Promise.resolve([] as FolderTrack[])
 	]);
 
 	const results: Record<string, DownloadStatus> = found?.length
@@ -43,6 +46,7 @@ export const load: PageServerLoad = async ({ url }) => {
 		spotify: read<SpotifyStatus>(spotifyStatus),
 		activity,
 		found,
+		folder,
 		results
 	};
 };

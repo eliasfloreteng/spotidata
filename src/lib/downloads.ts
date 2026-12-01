@@ -62,3 +62,6 @@ export function isActive(s: DownloadStatus | undefined): boolean {
 export function isMissing(s: DownloadStatus | undefined): boolean {
 	return !s || s.state === 'none' || s.state === 'failed';
 }
+
+/** The most files a search of the music folder lists. */
+export const FOLDER_MAX = 30;

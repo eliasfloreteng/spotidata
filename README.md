@@ -554,7 +554,10 @@ for at once. A playlist page keeps or stops keeping the playlist on the stick,
 the library filters on what is downloaded, and `/downloads` is the engine's
 own view: the queue with live progress, the failures and the sources each
 tried, the kept playlists and their checks, the sources' health, the AIFF
-setting, and Get Music over Spotify's catalog.
+setting, and Get Music over Spotify's catalog. Its search looks in the folder
+too (`engine/folder.ts`): the files' own tags and names in `deckhand.files`,
+so an edit or a bootleg Spotify has never heard of is found, with the cover
+it carries (`/api/downloads/art/{hash}`, from the engine's blobs).
 
 Where a track stands is read from the engine's tables (`deckhand.recordings`
 by ISRC, then its newest download by ISRC or Spotify id), so a playlist of a

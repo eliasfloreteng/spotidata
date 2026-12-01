@@ -7,6 +7,7 @@
 	import SearchBox from '$lib/components/SearchBox.svelte';
 	import StatTile from '$lib/components/StatTile.svelte';
 	import { CATEGORICAL } from '$lib/charts/index.ts';
+	import { FOLDER_MAX } from '$lib/downloads.ts';
 	import { provideDownloads } from '$lib/downloads.svelte.ts';
 	import { num, relativeTime, trackTime } from '$lib/utils/format.ts';
 	import { trackHref } from '$lib/utils/qs.ts';
@@ -123,7 +124,7 @@
 			only ever adds files.
 		</p>
 	</div>
-	<SearchBox value={data.q} placeholder="Find a track to download" />
+	<SearchBox value={data.q} placeholder="Search the folder, or find a track to download" />
 </header>
 
 {#if form?.error}
@@ -137,6 +138,44 @@
 {/if}
 
 {#if data.q}
+	<section class="card">
+		<h2>In the folder</h2>
+		{#if data.folder.length === 0}
+			<p class="faint sub flush">No file in the music folder matches “{data.q}”.</p>
+		{:else}
+			<p class="faint sub">
+				The music folder's own files, by their tags and names: what you uploaded and what Spotify doesn't
+				have too.{#if data.folder.length >= FOLDER_MAX} The first {FOLDER_MAX}; a longer search narrows it.{/if}
+			</p>
+			<div class="scroll-x">
+				<table>
+					<tbody>
+						{#each data.folder as f (f.file)}
+							<tr>
+								<td class="shrink">
+									<div class="cell">
+										<Cover src={f.art ? `/api/downloads/art/${f.art}` : null} alt="{f.album || f.title} cover" size={34} />
+										<div class="text">
+											{#if f.canonical}<a class="title" href={trackHref(f.canonical)}>{f.title}</a>{:else}<span class="title">{f.title}</span>{/if}
+											<div class="faint xs">
+												{[f.artist, f.album].filter(Boolean).join(' · ') || 'No artist in its tags'}
+											</div>
+											<div class="faint filename" title={f.file}>{f.file}</div>
+										</div>
+									</div>
+								</td>
+								<td class="r num muted nowrap xs wide-only">
+									{[f.bpm ? `${Math.round(f.bpm)} BPM` : null, f.camelot].filter(Boolean).join(' · ')}
+								</td>
+								<td class="r num muted nowrap">{f.duration_sec ? trackTime(f.duration_sec * 1000) : '—'}</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		{/if}
+	</section>
+
 	<section class="card">
 		<h2>Get music</h2>
 		{#if data.found === null}
@@ -610,6 +649,9 @@
 		margin: 0 0 12px;
 		max-width: 80ch;
 	}
+	.sub.flush {
+		margin-bottom: 0;
+	}
 	.cardhead {
 		display: flex;
 		align-items: flex-start;
@@ -781,6 +823,19 @@
 	.file {
 		overflow-wrap: anywhere;
 		max-width: 320px;
+	}
+	.filename {
+		font-family: var(--mono);
+		font-size: 0.7rem;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		max-width: 60ch;
+	}
+	/* Takes what the other columns leave, so a long file name truncates instead of widening the table. */
+	td.shrink {
+		width: 100%;
+		max-width: 0;
 	}
 	.host {
 		overflow-wrap: anywhere;
