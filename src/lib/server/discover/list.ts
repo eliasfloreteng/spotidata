@@ -82,18 +82,16 @@ function inYears(o: Pick<DiscoverOptions, 'fromYear' | 'toYear' | 'timezone'>): 
 const windowed = (o: DiscoverOptions) => o.fromYear !== null || o.toYear !== null;
 
 export async function discoveredPlaylists(o: DiscoverOptions): Promise<DiscoveredPlaylist[]> {
-	// The counts: stored for the whole library, computed for a span of years.
+	// The counts, all stored by the last scoring: the overlap with a span of
+	// years is the sum of those years in `overlap_years`.
 	const stats = windowed(o)
 		? sql`
-			select r.playlist_id,
-			       count(distinct r.rec)::int as matched,
-			       (count(distinct r.rec) filter (where lc.canonical_track_id is not null and ${inYears(o)}))::int as overlap,
-			       (count(distinct r.rec) filter (where lc.canonical_track_id is null))::int as fresh
-			  from (select dpt.playlist_id, ${RECORDING} as rec
-			          from discovered_playlist_tracks dpt
-			          ${RECORDING_JOINS}) r
-			  left join library_canonical lc on lc.canonical_track_id = r.rec
-			 group by r.playlist_id`
+			select id as playlist_id, matched, fresh,
+			       (select coalesce(sum(n::int), 0)::int
+			          from jsonb_each_text(coalesce(overlap_years, '{}'::jsonb)) as y(year, n)
+			         where (${o.fromYear}::int is null or y.year::int >= ${o.fromYear}::int)
+			           and (${o.toYear}::int is null or y.year::int <= ${o.toYear}::int)) as overlap
+			  from discovered_playlists where matched is not null`
 		: sql`
 			select id as playlist_id, matched, overlap, fresh
 			  from discovered_playlists where matched is not null`;

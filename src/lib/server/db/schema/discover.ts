@@ -1,4 +1,4 @@
-import { doublePrecision, index, integer, primaryKey, smallint, text } from 'drizzle-orm/pg-core';
+import { doublePrecision, index, integer, jsonb, primaryKey, smallint, text } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { table, ts, tsNow } from './_shared.ts';
 
@@ -47,6 +47,12 @@ export const discoveredPlaylists = table(
 		matched: integer(),
 		/** Of those, the ones in `library_canonical`. */
 		overlap: integer(),
+		/**
+		 * `overlap` by the year each recording was first added to the library
+		 * (user's time zone): `{"2024": 31, …}`. Summed over a span of years, it is
+		 * the overlap with the songs of those years.
+		 */
+		overlapYears: jsonb().$type<Record<string, number>>(),
 		/** Of those, the ones that are not: what following it would bring. */
 		fresh: integer(),
 		score: doublePrecision(),

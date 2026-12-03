@@ -1,0 +1,1 @@
+ALTER TABLE "discovered_playlists" ADD COLUMN "overlap_years" jsonb;

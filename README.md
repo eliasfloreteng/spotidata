@@ -487,8 +487,9 @@ on bulk. Every finished sync rescores everything (`discover:score`).
 The page sorts by best match, share, new tracks or followers. It filters to
 Spotify's or people's playlists. It can also match against only the songs
 first added in a span of years (`library_canonical.first_added_at`), so a
-playlist that matches your taste of five years ago sinks; that window is
-computed per request, not stored.
+playlist that matches your taste of five years ago sinks. Scoring stores the
+overlap split by the year each recording was first added (`overlap_years`), so
+any span of years is a sum, not a recount.
 
 By default the page hides playlists with fewer than 20 new tracks, and shows
 at most three per owner (label accounts post dozens of near-identical lists),
