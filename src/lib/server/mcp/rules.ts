@@ -240,6 +240,27 @@ pg_trgm is installed, with GIN trigram indexes on \`artists.name\`,
 \`spotidata.norm_title(text)\` strips diacritics, "(feat. …)" and
 "- Remastered"-style suffixes if you need to match titles across editions.
 
+## 12. Discovered playlists
+
+\`discovered_playlists\` holds other people's public playlists that share a lot
+with the library, found weekly by searching Spotify for the library's top
+artists and the names of the user's own playlists. They are **not** the library
+and not followed: a row is only a candidate, \`followed_at\` set when the user
+followed it from the Discover page (it then also appears in \`playlists\` after
+the next sync) and \`dismissed_at\` when they waved it away. \`seeds\` are the
+search terms that found it. \`discovered_playlist_tracks\` are its tracks as of
+\`items_snapshot_id\`, self-contained (\`track_id\`, upper-cased \`isrc\`,
+\`title\`, \`artist_names\`).
+
+The scores are precomputed against \`library_canonical\` and refreshed after every
+sync: \`matched\` distinct recordings in the playlist, \`overlap\` of them in the
+library, \`fresh\` not, and \`score\`, which balances a high share in the library
+against enough fresh tracks to be worth following. For "which playlists are
+most like my taste" order by \`score desc\` (or by \`overlap::float / matched\`
+with \`matched >= 30\` for closeness alone). To recompute anything yourself,
+resolve a track to a recording through \`spotify_tracks.canonical_track_id\` by
+\`track_id\`, falling back to \`'isrc:' || isrc\`.
+
 ## Conventions
 
 Ignore the operational tables (\`sync_*\`, \`rate_limiter\`, \`api_call_stats\`,

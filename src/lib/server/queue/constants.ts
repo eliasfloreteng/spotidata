@@ -22,3 +22,5 @@ export const PRIORITY_ONDEMAND_FOLLOWUP = -500;
 export const PRIORITY_HYDRATE = 100;
 /** Song radios rank the DJ tab's suggestions; nothing waits on a backfill. */
 export const PRIORITY_RADIO = 200;
+/** Discovering playlists like the library: a weekly nicety, after everything else. */
+export const PRIORITY_DISCOVER = 300;

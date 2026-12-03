@@ -21,6 +21,7 @@ interface Probe {
 const T = '11dFghVXANMlKmJXsNCbNl'; // Carly Rae Jepsen — Cut To The Feeling
 const AL = '4aawyAB9vmqN3uQ7FjRGTy'; // Pitbull — Global Warming
 const AR = '0TnOYISbd1XYRBk9myaseg'; // Pitbull
+const PL = '5CMvAWTlDPdZnkleiTHyyo'; // Soave — Progressive House 2026, a user's public playlist
 const rep = (id: string, n: number) => Array.from({ length: n }, () => id).join(',');
 
 const PROBES: Probe[] = [
@@ -33,6 +34,11 @@ const PROBES: Probe[] = [
 	{ name: 'GET /artists/{id}/top-tracks', path: `/artists/${AR}/top-tracks`, expect: 200 },
 	{ name: 'GET /search', path: '/search?q=daft&type=track&limit=50', expect: 200 },
 	{ name: 'GET /markets', path: '/markets', expect: 200 },
+	// Discovering playlists (`discover/`) rests on both. Spotify announced in
+	// Feb 2026 that Development Mode apps lose them, then postponed it for
+	// existing apps: a 403 or a short limit here means the postponement ended.
+	{ name: 'GET /search playlists (50)', path: '/search?q=melodic%20techno&type=playlist&limit=50', expect: 200, note: 'discover' },
+	{ name: "someone else's playlist items", path: `/playlists/${PL}/tracks?limit=100&fields=next,items(track(id,external_ids(isrc)))`, expect: 200, note: 'discover' },
 	// Removed by Spotify in Nov 2024 — assert they STAY dead so we never build on them.
 	{ name: 'GET /audio-features (dead)', path: `/audio-features/${T}`, expect: 403, note: 'removed 2024' },
 	{ name: 'GET /recommendations (dead)', path: `/recommendations?seed_tracks=${T}`, expect: 404, note: 'removed 2024' },

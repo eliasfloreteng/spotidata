@@ -58,7 +58,7 @@ exception.
 | Command | Purpose |
 |---|---|
 | `bun run verify` | tsc + migration guard + SQL convention lint |
-| `bun run probe` | Live API contract test (13 endpoints) |
+| `bun run probe` | Live API contract test (15 endpoints) |
 | `bun run db:reset` | Backs up the OAuth grant, recreates the DB, restores it |
 | `bun run db:backup -- --full` | `pg_dump` alongside the grant |
 | `bun run db:generate` | New migration + guard against touching the queue schema |
@@ -443,6 +443,35 @@ page read live is stored too, so the copy is always the last one anyone saw;
 ingested into `spotify_tracks`: fifty per song would multiply the catalog for
 records nobody kept.
 
+**`/playlists/discover` finds other people's playlists like the library.**
+Spotify-owned playlists are hidden from the Web API, so it looks for curated
+user playlists instead. `discover:run` (Monday mornings, and the page's
+Refresh button) searches `type=playlist` for about a hundred terms
+(`discover/seeds.ts`): the 40 artists the library holds most of, the 25 played
+most this past year, and the names of your own playlists that name a sound
+rather than a month or a person. It keeps the public playlists of 15–1,000
+tracks that you neither own nor follow. For each one whose `snapshot_id` it
+has not read yet it queues a `discover:playlist`, which pages its items
+(`fields=` down to id, ISRC, title and artists) into `discovered_playlist_tracks`.
+These run serially in a queue of their own, below the song radios, at most 600
+a run, the ones found by the most terms first. The first run is about 1,300
+requests through the one bucket; later runs reread only the changed playlists.
+`discover/score.ts` resolves each track to a recording (Spotify id first, then
+ISRC) and counts `matched`, `overlap` (in `library_canonical`) and `fresh`.
+`score` is the share in the library, shrunk toward a low prior so a small
+playlist with a few hits can't win, times the log of the fresh tracks, capped.
+A near-copy of the library therefore ranks low, and a thousand-track dump can't
+win on bulk. Every finished sync rescores everything (`discover:score`). The
+page hides playlists with fewer than 20 fresh tracks unless asked, shows at
+most three per owner (label accounts post dozens of near-identical lists),
+and follows (`PUT /playlists/{id}/followers`), unfollows and dismisses.
+A followed playlist reaches `playlists` with the next sync. The tables are
+separate from `playlists` on purpose: ingesting a stranger's playlist there
+would make it look followed everywhere. Both search and other people's
+playlist items are among the endpoints Spotify announced for removal from
+Development Mode apps in Feb 2026 and then postponed for existing apps, so
+`bun run probe` checks both.
+
 ## Deckhand's engine
 
 [Deckhand](https://github.com/eliasfloreteng/deckhand) keeps a DJ USB stick in
@@ -693,10 +722,11 @@ db/sql/post/       fallback_key, rate limiter, refresh_canonical, refresh_librar
                    engine (the deckhand role and the engine's views)
 src/lib/server/    db/ spotify/ ingest/ import/ queue/ stats/ entities/
                    playlists/ mcp/ sortify/ push/ (APNs) engine/ (what the engine asks of Spotidata)
+                   discover/ (other people's playlists like the library)
 engine/            Deckhand's engine, a Cargo workspace: server/ (the binary,
                    its migrations/) and model/ (the manifest the apps read)
 src/lib/charts/    d3 computes, Svelte renders — no d3-selection
-src/routes/        overview, entity pages, /history/{log,import}, /dj, /downloads, /automations, /sync,
+src/routes/        overview, entity pages, /playlists/discover, /history/{log,import}, /dj, /downloads, /automations, /sync,
                    /settings, /api
 scripts/           probe-api, apply-sql, check-migration, check-sql-conventions,
                    backup, restore-auth, spike-worker

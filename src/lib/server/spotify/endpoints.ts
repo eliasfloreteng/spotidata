@@ -170,6 +170,43 @@ export const search = (q: string, types: string[], limit = 20) =>
 		query: { q, type: types.join(','), limit }
 	});
 
+/**
+ * Public playlists matching a term, 50 at a time. Spotify-owned playlists come
+ * back as `null` in their place (hidden from the Web API since Nov 2024).
+ */
+export const searchPlaylists = (q: string, offset = 0, limit = 50) =>
+	spotifyGet<{ playlists: Paging<SimplifiedPlaylist | null> }>('/search', {
+		query: { q, type: 'playlist', limit, offset }
+	});
+
+/** What discovering a playlist needs of each item: the recording and what to call it. */
+export interface DiscoveryItem {
+	is_local?: boolean;
+	track: {
+		id: string | null;
+		name: string;
+		external_ids?: { isrc?: string };
+		artists: Array<{ id: string | null; name: string }>;
+	} | null;
+}
+
+/** Somebody else's playlist, projected down to the recordings (`discover/`). */
+export const getPlaylistItemsForDiscovery = (id: string, offset: number, limit = 100) =>
+	spotifyGet<Paging<DiscoveryItem>>(`/playlists/${id}/tracks`, {
+		query: {
+			limit,
+			offset,
+			fields: 'next,total,items(is_local,track(id,name,external_ids(isrc),artists(id,name)))'
+		}
+	});
+
+/** Follows a playlist; either `playlist-modify-*` scope covers it. Answers with no body. */
+export const followPlaylist = (id: string) =>
+	spotifyFetch<null>(`/playlists/${id}/followers`, { method: 'PUT', body: { public: false } });
+
+export const unfollowPlaylist = (id: string) =>
+	spotifyFetch<null>(`/playlists/${id}/followers`, { method: 'DELETE' });
+
 /** Splits an id list into API-sized batches. */
 export function chunk<T>(items: T[], size: number): T[][] {
 	const out: T[][] = [];

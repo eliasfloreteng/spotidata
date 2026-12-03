@@ -38,6 +38,7 @@ import {
 	playsResolveBatch
 } from './history.ts';
 import { ondemandEntity } from './ondemand.ts';
+import { discoverPlaylist, discoverRun, discoverScore } from './discover.ts';
 import { runAllAutomations, runAutomationTask } from './automations.ts';
 import { seedRadios, syncRadio } from './radios.ts';
 import { sortifyRemind } from './sortify.ts';
@@ -133,6 +134,11 @@ export const taskList: TaskList = {
 
 	// Sortify's weekly reminder of newly liked songs to sort.
 	'sortify:remind': sortifyRemind,
+
+	// Other people's playlists that share a lot with the library (`discover/`).
+	'discover:run': discoverRun,
+	'discover:playlist': discoverPlaylist,
+	'discover:score': discoverScore,
 
 	// Maintenance
 	'maintenance:rate-recover': rateRecover,

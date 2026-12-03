@@ -34,7 +34,10 @@
 			shown are yours and count toward the library.
 		</p>
 	</div>
-	<SearchBox value={data.q} placeholder="Search playlists" />
+	<div class="tools">
+		<a class="btn" href="/playlists/discover" title="Other people's playlists that share a lot with your library">Discover</a>
+		<SearchBox value={data.q} placeholder="Search playlists" />
+	</div>
 </header>
 
 <FilterBar
@@ -124,6 +127,12 @@
 	.head p {
 		margin: 4px 0 0;
 		font-size: 0.86rem;
+	}
+	.tools {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		flex-wrap: wrap;
 	}
 	.card {
 		padding: 10px var(--card-px) var(--card-py);

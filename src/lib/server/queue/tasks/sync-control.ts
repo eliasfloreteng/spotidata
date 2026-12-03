@@ -242,6 +242,9 @@ export const finalize: Task = async (payload, helpers) => {
 
 	// And a song liked since the last sync gets its radio, for the DJ tab.
 	await helpers.addJob('radio:seed', {}, { jobKey: 'radio-seed', jobKeyMode: 'preserve_run_at' });
+
+	// The discovered playlists are scored against the library, which just changed.
+	await helpers.addJob('discover:score', {}, { jobKey: 'discover-score', jobKeyMode: 'preserve_run_at' });
 };
 
 // ------------------------------------------------------------- maintenance
