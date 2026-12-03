@@ -242,9 +242,11 @@ pg_trgm is installed, with GIN trigram indexes on \`artists.name\`,
 
 ## 12. Discovered playlists
 
-\`discovered_playlists\` holds other people's public playlists that share a lot
-with the library, found weekly by searching Spotify for the library's top
-artists and the names of the user's own playlists. They are **not** the library
+\`discovered_playlists\` holds public playlists that share a lot with the
+library, found weekly by searching Spotify for the library's top artists and the
+names of the user's own playlists, and on those artists' pages. Spotify's own
+(editorial lists, "This Is …") have \`owner_id = 'spotify'\`; \`followers\` is
+the follower count when it was last read. They are **not** the library
 and not followed: a row is only a candidate, \`followed_at\` set when the user
 followed it from the Discover page (it then also appears in \`playlists\` after
 the next sync) and \`dismissed_at\` when they waved it away. \`seeds\` are the

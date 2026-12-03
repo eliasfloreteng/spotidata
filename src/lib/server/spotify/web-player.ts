@@ -42,7 +42,7 @@ export class WebPlayerError extends Error {
  * body that is not what it should be surfaces as Spotify's failure (502, or
  * 504 for a timeout) rather than escaping as an unexplained 500.
  */
-async function upstream<T>(path: string, exchange: () => Promise<T>): Promise<T> {
+export async function upstream<T>(path: string, exchange: () => Promise<T>): Promise<T> {
 	try {
 		return await exchange();
 	} catch (err) {
@@ -87,7 +87,8 @@ function fetchSession(trackId: string): Promise<Session> {
 	});
 }
 
-async function token(trackId: string, renew = false): Promise<string> {
+/** The anonymous token, shared with `pathfinder.ts`. */
+export async function token(trackId: string, renew = false): Promise<string> {
 	if (renew) session = null;
 	if (session && session.accessTokenExpirationTimestampMs - EXPIRY_MARGIN_MS > Date.now()) {
 		return session.accessToken;

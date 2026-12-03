@@ -443,34 +443,66 @@ page read live is stored too, so the copy is always the last one anyone saw;
 ingested into `spotify_tracks`: fifty per song would multiply the catalog for
 records nobody kept.
 
-**`/playlists/discover` finds other people's playlists like the library.**
-Spotify-owned playlists are hidden from the Web API, so it looks for curated
-user playlists instead. `discover:run` (Monday mornings, and the page's
-Refresh button) searches `type=playlist` for about a hundred terms
-(`discover/seeds.ts`): the 40 artists the library holds most of, the 25 played
-most this past year, and the names of your own playlists that name a sound
-rather than a month or a person. It keeps the public playlists of 15–1,000
-tracks that you neither own nor follow. For each one whose `snapshot_id` it
-has not read yet it queues a `discover:playlist`, which pages its items
-(`fields=` down to id, ISRC, title and artists) into `discovered_playlist_tracks`.
-These run serially in a queue of their own, below the song radios, at most 600
-a run, the ones found by the most terms first. The first run is about 1,300
-requests through the one bucket; later runs reread only the changed playlists.
+**`/playlists/discover` finds playlists like the library, Spotify's own
+included.** `discover:run` runs on Monday mornings and from the page's Refresh
+button. It takes about a hundred terms (`discover/seeds.ts`): the 30 artists
+most added in the last two years, the 25 played most this past year, the 25
+the library holds most of, and the names of your own playlists that name a
+sound rather than a month or a person. It finds candidates two ways:
+
+- Each term is a Web API `search type=playlist`. That only ever returns users'
+  playlists: Spotify's own come back as `null`.
+- Each artist's page is read through the web player's GraphQL API
+  (`spotify/pathfinder.ts`, with the same anonymous embed token as the song
+  radios and off the bucket). The page lists Spotify's playlists featuring the
+  artist ("This Is …", the editorial lists) and the ones listeners discovered
+  the artist on.
+
+It keeps playlists of 15–1,000 tracks that you neither own nor follow. For
+each one due a read it queues a `discover:playlist` job, at most 600 per run,
+the ones found by the most terms first. A playlist is due when it is unread,
+when its snapshot changed, when it is Spotify's own and a week old, or when
+its followers are unknown. The jobs run one at a time in a queue of their
+own, below the song radios.
+
+How a playlist is read depends on who made it:
+
+- A user's playlist goes through the Web API: one `GET /playlists/{id}` with
+  `fields=` gives the follower count and the first 100 items with their ISRCs.
+  Each further 100 items costs one more request.
+- Spotify's own goes through `fetchPlaylist`, which gives followers, a revision
+  id and the track ids but no ISRCs. ISRCs come from the archive, other
+  discovered playlists or the song radios, and only the rest are looked up via
+  `/tracks`.
+
+The first run cost about 1,200 requests; later runs reread only what changed.
+
 `discover/score.ts` resolves each track to a recording (Spotify id first, then
 ISRC) and counts `matched`, `overlap` (in `library_canonical`) and `fresh`.
 `score` is the share in the library, shrunk toward a low prior so a small
 playlist with a few hits can't win, times the log of the fresh tracks, capped.
-A near-copy of the library therefore ranks low, and a thousand-track dump can't
-win on bulk. Every finished sync rescores everything (`discover:score`). The
-page hides playlists with fewer than 20 fresh tracks unless asked, shows at
-most three per owner (label accounts post dozens of near-identical lists),
-and follows (`PUT /playlists/{id}/followers`), unfollows and dismisses.
-A followed playlist reaches `playlists` with the next sync. The tables are
-separate from `playlists` on purpose: ingesting a stranger's playlist there
-would make it look followed everywhere. Both search and other people's
-playlist items are among the endpoints Spotify announced for removal from
-Development Mode apps in Feb 2026 and then postponed for existing apps, so
-`bun run probe` checks both.
+So a near-copy of the library ranks low, and a thousand-track dump can't win
+on bulk. Every finished sync rescores everything (`discover:score`).
+
+The page sorts by best match, share, new tracks or followers. It filters to
+Spotify's or people's playlists. It can also match against only the songs
+first added in a span of years (`library_canonical.first_added_at`), so a
+playlist that matches your taste of five years ago sinks; that window is
+computed per request, not stored.
+
+By default the page hides playlists with fewer than 20 new tracks, and shows
+at most three per owner (label accounts post dozens of near-identical lists),
+Spotify excepted. It follows, unfollows and dismisses; a followed user playlist
+reaches `playlists` with the next sync.
+
+The tables are separate from `playlists` on purpose: ingesting a stranger's
+playlist there would make it look followed everywhere.
+
+Search and other people's playlist items are among the endpoints Spotify
+announced in Feb 2026 it would remove from Development Mode apps, then
+postponed for existing apps, so `bun run probe` checks both. The GraphQL
+operations are persisted-query hashes that change with the web player. A 412
+makes `pathfinder.ts` read the current hash from the player's bundle and retry.
 
 ## Deckhand's engine
 
@@ -722,7 +754,7 @@ db/sql/post/       fallback_key, rate limiter, refresh_canonical, refresh_librar
                    engine (the deckhand role and the engine's views)
 src/lib/server/    db/ spotify/ ingest/ import/ queue/ stats/ entities/
                    playlists/ mcp/ sortify/ push/ (APNs) engine/ (what the engine asks of Spotidata)
-                   discover/ (other people's playlists like the library)
+                   discover/ (Spotify's and people's playlists like the library)
 engine/            Deckhand's engine, a Cargo workspace: server/ (the binary,
                    its migrations/) and model/ (the manifest the apps read)
 src/lib/charts/    d3 computes, Svelte renders — no d3-selection

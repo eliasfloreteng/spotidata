@@ -38,6 +38,11 @@ export const RECORDING_JOINS = sql.raw(`
 	left join canonical_tracks ct on ct.id = 'isrc:' || dpt.isrc
 `);
 
+/** The score of a playlist from its counts (SQL expressions), as described above. */
+export const scoreOf = (overlap: SQL, matched: SQL, fresh: SQL) =>
+	sql`((${overlap}) + ${PRIOR * PRIOR_WEIGHT})::float8 / ((${matched}) + ${PRIOR_WEIGHT})
+	    * ln(1 + least(${fresh}, ${FRESH_CAP}))`;
+
 async function rescore(where: SQL): Promise<void> {
 	await db.execute(sql`
 		with recs as (
@@ -57,8 +62,7 @@ async function rescore(where: SQL): Promise<void> {
 		   set matched = c.matched,
 		       overlap = c.overlap,
 		       fresh = c.matched - c.overlap,
-		       score = (c.overlap + ${PRIOR * PRIOR_WEIGHT})::float8 / (c.matched + ${PRIOR_WEIGHT})
-		               * ln(1 + least(c.matched - c.overlap, ${FRESH_CAP})),
+		       score = ${scoreOf(sql`c.overlap`, sql`c.matched`, sql`c.matched - c.overlap`)},
 		       scored_at = now()
 		  from counts c
 		 where d.id = c.playlist_id

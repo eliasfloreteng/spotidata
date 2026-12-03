@@ -190,13 +190,34 @@ export interface DiscoveryItem {
 	} | null;
 }
 
-/** Somebody else's playlist, projected down to the recordings (`discover/`). */
+const DISCOVERY_ITEM_FIELDS = 'is_local,track(id,name,external_ids(isrc),artists(id,name))';
+
+/**
+ * Somebody else's playlist with its first 100 items, projected down to what
+ * discovering it needs (`discover/`): one request for most playlists.
+ */
+export const getPlaylistForDiscovery = (id: string) =>
+	spotifyGet<{
+		name: string;
+		description: string | null;
+		snapshot_id: string;
+		owner: { id: string; display_name: string | null } | null;
+		images: Array<{ url: string }> | null;
+		followers: { total: number } | null;
+		tracks: Paging<DiscoveryItem>;
+	}>(`/playlists/${id}`, {
+		query: {
+			fields: `name,description,snapshot_id,owner(id,display_name),images(url),followers(total),tracks(total,next,items(${DISCOVERY_ITEM_FIELDS}))`
+		}
+	});
+
+/** The items past the first 100. */
 export const getPlaylistItemsForDiscovery = (id: string, offset: number, limit = 100) =>
 	spotifyGet<Paging<DiscoveryItem>>(`/playlists/${id}/tracks`, {
 		query: {
 			limit,
 			offset,
-			fields: 'next,total,items(is_local,track(id,name,external_ids(isrc),artists(id,name)))'
+			fields: `next,total,items(${DISCOVERY_ITEM_FIELDS})`
 		}
 	});
 

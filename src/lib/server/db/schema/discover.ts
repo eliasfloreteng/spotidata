@@ -11,6 +11,10 @@ import { table, ts, tsNow } from './_shared.ts';
  * read them that way. A discovered playlist is neither until somebody presses
  * Follow, after which the regular sync ingests it like any other.
  *
+ * Spotify's own playlists (`owner_id = 'spotify'`) are found on artists'
+ * pages and read through the web player (`spotify/pathfinder.ts`), since the
+ * Web API hides them; everyone else's through the Web API.
+ *
  * Self-contained like `song_radio_tracks`: a thousand strangers' playlists are
  * far more catalog than the archive otherwise holds, and scoring needs only
  * the recording (ISRC) and, for the page, a title and the artists.
@@ -24,9 +28,14 @@ export const discoveredPlaylists = table(
 		ownerId: text().notNull(),
 		ownerName: text(),
 		imageUrl: text(),
-		/** From the last search that found it. */
-		snapshotId: text().notNull(),
-		total: integer().notNull(),
+		/**
+		 * Spotify's snapshot (a user playlist) or revision (a Spotify one), from
+		 * the last search or read. Null for a user playlist found on an artist's
+		 * page, which says neither until it is read.
+		 */
+		snapshotId: text(),
+		total: integer(),
+		followers: integer(),
 		/** The search terms that found it, most recent run first. */
 		seeds: text().array().notNull().default(sql`'{}'::text[]`),
 		firstSeenAt: tsNow(),

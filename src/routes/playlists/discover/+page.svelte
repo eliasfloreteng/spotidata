@@ -15,9 +15,37 @@
 		{ key: 'followed', label: 'Followed' },
 		{ key: 'dismissed', label: 'Dismissed' }
 	] as const;
+	const SOURCES = [
+		{ key: 'all', label: 'All' },
+		{ key: 'spotify', label: 'Spotify’s' },
+		{ key: 'users', label: 'People’s' }
+	] as const;
+	const SORTS = [
+		{ key: 'match', label: 'Best match' },
+		{ key: 'share', label: 'Most shared' },
+		{ key: 'fresh', label: 'Most new' },
+		{ key: 'followers', label: 'Followers' }
+	] as const;
 
-	const viewHref = (view: string) =>
-		withParams(page.url, { view: view === 'ranked' ? null : view, page: null });
+	/** A link to this page with one parameter changed (its default drops it). */
+	const set = (key: string, value: string | null, fallback: string) =>
+		withParams(page.url, { [key]: value === fallback ? null : value, page: null });
+	const viewHref = (view: string) => set('view', view, 'ranked');
+
+	const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+	const span = $derived(
+		data.fromYear === null && data.toYear === null
+			? null
+			: data.fromYear === data.toYear
+				? `${data.fromYear}`
+				: `${data.fromYear ?? 'start'}–${data.toYear ?? 'now'}`
+	);
+
+	/** The year picker navigates as soon as it changes. */
+	function pickYears(event: Event) {
+		const form = (event.currentTarget as HTMLSelectElement).form!;
+		form.requestSubmit();
+	}
 	const nearHref = $derived(
 		withParams(page.url, { near: data.includeNearCopies ? null : '1', page: null })
 	);
@@ -42,9 +70,9 @@
 		<p class="crumb faint"><a href="/playlists">Playlists</a> /</p>
 		<h1>Discover playlists</h1>
 		<p class="muted">
-			Other people's public playlists that already share a lot with your library and still hold
-			music you don't have. Ranked by both: a high share in your library, and enough new to be worth
-			following.
+			Spotify's own playlists and other people's that already share a lot with your library and
+			still hold music you don't have. Ranked by both: a high share in your library, and enough new
+			to be worth following.
 		</p>
 	</div>
 	<div class="run">
@@ -84,6 +112,36 @@
 			</a>
 		{/each}
 	</div>
+	<div class="seg" role="group" aria-label="Curator">
+		{#each SOURCES as v (v.key)}
+			<a href={set('source', v.key, 'all')} class:on={data.source === v.key}>{v.label}</a>
+		{/each}
+	</div>
+	{#if data.view === 'ranked'}
+		<div class="seg" role="group" aria-label="Sort">
+			{#each SORTS as v (v.key)}
+				<a href={set('sort', v.key, 'match')} class:on={data.sort === v.key}>{v.label}</a>
+			{/each}
+		</div>
+	{/if}
+</nav>
+<nav class="bar">
+	<!-- A GET form, so the years live in the URL like every other filter. -->
+	<form class="years xs" method="GET">
+		{#each [...page.url.searchParams].filter(([k]) => !['from', 'to', 'page'].includes(k)) as [k, v] (k)}
+			<input type="hidden" name={k} value={v} />
+		{/each}
+		<span class="faint">Match against your songs added</span>
+		<select name="from" aria-label="From year" onchange={pickYears} value={data.fromYear ?? ''}>
+			<option value="">from the start</option>
+			{#each data.years as y (y)}<option value={y}>from {y}</option>{/each}
+		</select>
+		<select name="to" aria-label="To year" onchange={pickYears} value={data.toYear ?? ''}>
+			<option value="">to now</option>
+			{#each data.years as y (y)}<option value={y}>to {y}</option>{/each}
+		</select>
+		<noscript><button class="ghost">Apply</button></noscript>
+	</form>
 	{#if data.view === 'ranked'}
 		<a class="toggle xs" href={nearHref} class:on={data.includeNearCopies}>
 			{data.includeNearCopies ? '✓ ' : ''}Include near-copies of your library
@@ -101,15 +159,18 @@
 				<div class="body">
 					<div class="row1">
 						<span class="name">{p.name}</span>
+						{#if p.spotify}<Chip tone="accent" title="Curated by Spotify, and updated by it">Spotify</Chip>{/if}
 						{#if p.followedAt}<Chip tone="good">Followed</Chip>{/if}
-						<span class="faint xs">by {p.ownerName ?? p.ownerId}</span>
+						{#if !p.spotify}<span class="faint xs">by {p.ownerName ?? p.ownerId}</span>{/if}
 					</div>
 					{#if p.description}
 						<span class="desc faint">{plainText(p.description)}</span>
 					{/if}
 					<div class="stats">
-						<span title="Distinct recordings already in your library (liked or in a playlist of yours)">
-							<b class="num">{num(p.overlap)}</b> in your library
+						<span
+							title="Distinct recordings already in your library (liked or in a playlist of yours){span ? `, first added ${span}` : ''}"
+						>
+							<b class="num">{num(p.overlap)}</b> in your library{#if span}&nbsp;from {span}{/if}
 						</span>
 						<span title="Share of the playlist's recordings you already have">
 							<b class="num">{pct(p.matched ? p.overlap / p.matched : 0)}</b> of it
@@ -118,6 +179,9 @@
 							<b class="num accent">{num(p.fresh)}</b> new to you
 						</span>
 						<span class="faint">{num(p.tracks)} tracks</span>
+						{#if p.followers !== null}
+							<span class="faint" title="{num(p.followers)} followers">{compact.format(p.followers)} followers</span>
+						{/if}
 					</div>
 					{#if p.sharedArtists.length}
 						<p class="line xs">
@@ -134,7 +198,7 @@
 						</p>
 					{/if}
 					{#if p.seeds.length}
-						<p class="line xs faint">Found searching {p.seeds.slice(0, 4).join(', ')}</p>
+						<p class="line xs faint">Found via {p.seeds.slice(0, 4).join(', ')}</p>
 					{/if}
 				</div>
 				<div class="actions">
@@ -232,6 +296,20 @@
 	}
 	.toggle {
 		color: var(--text-muted);
+	}
+	.years {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+	.years select {
+		background: var(--bg-elevated);
+		color: var(--text);
+		border: 1px solid var(--hairline-strong);
+		border-radius: 999px;
+		padding: 4px 10px;
+		font: inherit;
 	}
 	.toggle.on {
 		color: var(--text);
