@@ -138,14 +138,31 @@ export const getArtistTopTracks = (id: string) =>
 /** Both write endpoints take at most 100 uris per request. */
 export const PLAYLIST_ITEMS_PER_REQUEST = 100;
 
-export const createPlaylist = (
+/**
+ * Creates a playlist. Spotify ignores `public: false` here and makes the
+ * playlist public anyway, so a private one is set private again right after,
+ * which it does honour.
+ */
+export async function createPlaylist(
 	userId: string,
 	body: { name: string; description?: string; public?: boolean }
-) =>
-	spotifyGet<SimplifiedPlaylist>(`/users/${userId}/playlists`, {
+): Promise<SimplifiedPlaylist> {
+	const playlist = await spotifyGet<SimplifiedPlaylist>(`/users/${userId}/playlists`, {
 		method: 'POST',
 		body
 	});
+	if (body.public === false && playlist.public !== false) {
+		await changePlaylistDetails(playlist.id, { public: false });
+		return { ...playlist, public: false };
+	}
+	return playlist;
+}
+
+/** Changes a playlist's name, description or visibility. */
+export const changePlaylistDetails = (
+	id: string,
+	body: { name?: string; description?: string; public?: boolean }
+) => spotifyFetch<null>(`/playlists/${id}`, { method: 'PUT', body });
 
 /** Appends up to 100 uris to the end. */
 export const addPlaylistItems = (id: string, uris: string[]) =>
