@@ -1,9 +1,10 @@
 import './_env.ts';
+import { readFileSync } from 'node:fs';
 import { closePools } from '../src/lib/server/db/index.ts';
 import { models, type AiState } from '../src/lib/server/sortify/ai.ts';
-import { buildSnapshot, loadLibrary, type Candidate } from '../src/lib/server/sortify/engine.ts';
+import { buildSnapshot, DEFAULT_ENGINE, loadLibrary, type Candidate, type EngineOptions } from '../src/lib/server/sortify/engine.ts';
 import { askSongs, catalogText, type Verdict } from '../src/lib/server/sortify/prompts.ts';
-import { contextFrom, suggestionsFor } from '../src/lib/server/sortify/sort.ts';
+import { contextFrom, fillRows, suggestionsFor } from '../src/lib/server/sortify/sort.ts';
 
 /**
  * Sortify's held-out recall test: can a method find the playlists a song is
@@ -16,9 +17,21 @@ import { contextFrom, suggestionsFor } from '../src/lib/server/sortify/sort.ts';
  * averaged over the songs. A lower bound on quality: many "wrong" picks are
  * plausible playlists the song just is not in yet.
  *
- *   bun scripts/sortify-recall.ts            data only, with and without genres
+ * The same held-out songs also measure the other direction, filling one
+ * playlist: fill@30 is the share of (song, playlist) pairs where the song is
+ * among the first 30 songs the playlist's fill list offers, and "rank" is the
+ * median place of the song in that list, as a share of the songs it could
+ * offer (1 when it is not offered at all).
+ *
+ *   bun scripts/sortify-recall.ts            data only, with every signal and without each
  *   bun scripts/sortify-recall.ts --model    also the sort model with data hints (spends ~$0.01 a run)
  *   bun scripts/sortify-recall.ts --seed=7   another sample of 80
+ *   bun scripts/sortify-recall.ts --descriptions=drafts.json
+ *                                            with draft playlist descriptions in place of
+ *                                            Spotify's ([{"id", "description"}]), to try them first
+ *   bun scripts/sortify-recall.ts --downloaded
+ *                                            only songs whose file the engine has heard, where
+ *                                            the sound (deckhand.recording_sounds) can count
  *
  * Nothing is written: the model's verdicts are held in memory, never cached.
  */
@@ -28,6 +41,16 @@ const SEED = Number(process.argv.find((a) => a.startsWith('--seed='))?.slice(7) 
 const MIN_PLAYS = 2;
 const PAGE = 8;
 const withModel = process.argv.includes('--model');
+const downloaded = process.argv.includes('--downloaded');
+const draftsFile = process.argv.find((a) => a.startsWith('--descriptions='))?.slice(15);
+const drafts = draftsFile
+	? new Map(
+			(JSON.parse(readFileSync(draftsFile, 'utf8')) as Array<{ id: string; description: string }>).map((d) => [
+				d.id,
+				d.description
+			])
+		)
+	: null;
 
 function rng(seed: number) {
 	let s = seed >>> 0;
@@ -60,10 +83,15 @@ function score(picks: Map<string, string[]>, truth: Map<string, string[]>): Resu
 	return { recall: recall / truth.size, hit: hit / truth.size };
 }
 
-async function run(genres: boolean) {
-	const data = await loadLibrary({ genres });
+async function run(options: EngineOptions, label: string) {
+	const data = await loadLibrary(options);
+	if (drafts) {
+		data.playlists = data.playlists.map((p) => ({ ...p, description: drafts.get(p.id) ?? p.description }));
+	}
 	const full = buildSnapshot({ data });
-	const pool = full.candidates.filter((c) => c.features.plays >= MIN_PLAYS && c.inPlaylists.length > 0);
+	const pool = full.candidates.filter(
+		(c) => c.features.plays >= MIN_PLAYS && c.inPlaylists.length > 0 && (!downloaded || data.sounds.has(c.features.recording))
+	);
 	const random = rng(SEED);
 	const sample = [...pool]
 		.map((c) => ({ c, r: random() }))
@@ -84,9 +112,26 @@ async function run(genres: boolean) {
 	};
 	const raw = new Map(candidates.map((c) => [c.song, c.fits.slice(0, 3).map((f) => f.playlistId)]));
 	const out: Record<string, Result> = {
-		[`data${genres ? '' : ', no genres'} (as ranked in the app)`]: score(rank(emptyAi()), truth),
-		[`data${genres ? '' : ', no genres'} (raw fits)`]: score(raw, truth)
+		[`data${label} (as ranked in the app)`]: score(rank(emptyAi()), truth),
+		[`data${label} (raw fits)`]: score(raw, truth)
 	};
+
+	const ctx = contextFrom(held, emptyAi(), noDecisions, MIN_PLAYS);
+	const offered = new Map<string, string[]>();
+	const ranks: number[] = [];
+	let found = 0;
+	for (const [song, playlists] of truth) {
+		for (const id of playlists) {
+			if (!offered.has(id)) offered.set(id, fillRows(ctx, id, Infinity).map((r) => r.candidate.song));
+			const list = offered.get(id)!;
+			const at = list.indexOf(song);
+			if (at >= 0 && at < 30) found++;
+			ranks.push(at < 0 ? 1 : at / ctx.candidates.length);
+		}
+	}
+	const pairs = ranks.length;
+	const fill = found / Math.max(pairs, 1);
+	const fillRank = ranks.sort((a, b) => a - b)[Math.floor(pairs / 2)] ?? 1;
 
 	if (withModel) {
 		const { sortModel } = await models();
@@ -100,16 +145,23 @@ async function run(genres: boolean) {
 				ai.fits.set(c.song, answer.fits.get(c.song) ?? new Map<string, Verdict>());
 			}
 		}
-		out[`${sortModel} + data hints${genres ? '' : ', no genres'}`] = score(rank(ai), truth);
+		out[`${sortModel} + data hints${label}`] = score(rank(ai), truth);
 	}
-	return { out, pool: pool.length, sampled: candidates.length, profiles: held.profiles.length };
+	return { out, fill, fillRank, pairs, pool: pool.length, sampled: candidates.length, profiles: held.profiles.length };
 }
 
-for (const genres of [true, false]) {
-	const { out, pool, sampled, profiles } = await run(genres);
-	console.log(`\n${genres ? 'With' : 'Without'} Spotify artist genres — ${sampled} of ${pool} songs, ${profiles} playlists`);
+const configs: Array<[string, EngineOptions]> = [
+	['With every signal', DEFAULT_ENGINE],
+	['Without song radios', { ...DEFAULT_ENGINE, radio: false }],
+	['Without Spotify artist genres', { ...DEFAULT_ENGINE, genres: false }]
+];
+for (const [title, options] of configs) {
+	const label = options.radio ? (options.genres ? '' : ', no genres') : ', no radios';
+	const { out, fill, fillRank, pairs, pool, sampled, profiles } = await run(options, label);
+	console.log(`\n${title} — ${sampled} of ${pool} songs, ${profiles} playlists`);
 	for (const [name, r] of Object.entries(out)) {
 		console.log(`  ${name.padEnd(52)} recall@3 ${r.recall.toFixed(3)}   hit@3 ${r.hit.toFixed(3)}`);
 	}
+	console.log(`  ${'filling one playlist'.padEnd(52)} fill@30  ${fill.toFixed(3)}   rank ${fillRank.toFixed(3)}   (${pairs} pairs)`);
 }
 await closePools();

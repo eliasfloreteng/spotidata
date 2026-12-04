@@ -49,6 +49,53 @@ pub fn spawn(threads: usize, music: PathBuf, store: Store, blobs: Blobs) {
     }
 }
 
+/// Starts the listener: one file at a time, after the analysis, since what a
+/// track sounds like only feeds the sorter and nothing on the stick waits for
+/// it. A file it cannot hear is recorded as such and not tried again.
+pub fn spawn_listening(listener: Arc<crate::sound::Listener>, music: PathBuf, store: Store) {
+    tokio::spawn(async move {
+        loop {
+            // The analysis goes first: a new track waits for its beat grid, not its sound.
+            let next = match store.next_pending(&HashSet::new()).await {
+                Ok(Some(_)) => None,
+                Ok(None) => store.next_unheard(crate::sound::MODEL, &HashSet::new()).await.unwrap_or_else(|e| {
+                    warn!(error = %e, "could not read what is left to hear");
+                    None
+                }),
+                Err(e) => {
+                    warn!(error = %e, "could not read the queue");
+                    None
+                }
+            };
+            let Some((name, hash)) = next else {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                continue;
+            };
+            let (path, ear) = (music.join(&name), listener.clone());
+            let started = Instant::now();
+            let heard = tokio::task::spawn_blocking(move || ear.listen(&path)).await;
+            let result = match &heard {
+                Ok(Ok(sound)) => {
+                    info!(%name, style = %sound.styles.first().map_or("", |s| s.0.as_str()), secs = started.elapsed().as_secs_f32(), "heard");
+                    store.heard(&hash, crate::sound::MODEL, Ok(sound)).await
+                }
+                Ok(Err(e)) => {
+                    warn!(%name, error = %e, "could not hear it");
+                    store.heard(&hash, crate::sound::MODEL, Err(&e.to_string())).await
+                }
+                Err(e) => {
+                    warn!(%name, error = %e, "listening panicked");
+                    store.heard(&hash, crate::sound::MODEL, Err("the listener crashed on this file")).await
+                }
+            };
+            if let Err(e) = result {
+                warn!(%name, error = %e, "could not record the sound");
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        }
+    });
+}
+
 /// What analysing one file came to.
 enum Outcome {
     Analysed { source: SourceTrack, analysis: Analysis, artwork: Option<Artwork>, secs: f32 },

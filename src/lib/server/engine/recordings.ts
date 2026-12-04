@@ -44,5 +44,28 @@ export async function recordings(): Promise<SQL> {
 	return (await engineSchema()) ? sql`deckhand.recordings` : EMPTY;
 }
 
+const NO_SOUNDS = sql.raw(`(select null::text as isrc, null::text as model, null::real[] as embedding,
+	null::jsonb as styles where false)`);
+
+let soundsPresent = false;
+let soundsCheckedAt = 0;
+
+/**
+ * `deckhand.recording_sounds`: how each recording in the folder sounds, as the
+ * engine's model heard its file (an embedding, and the Discogs styles it hears
+ * most). The stand-in until the engine has created it, which it does in a
+ * later migration than the rest of its schema.
+ */
+export async function sounds(): Promise<SQL> {
+	if (!soundsPresent && Date.now() - soundsCheckedAt > 60_000) {
+		soundsCheckedAt = Date.now();
+		const { rows } = await db.execute<{ ok: boolean }>(
+			sql`select to_regclass('deckhand.recording_sounds') is not null as ok`
+		);
+		soundsPresent = rows[0]?.ok ?? false;
+	}
+	return soundsPresent ? sql`deckhand.recording_sounds` : NO_SOUNDS;
+}
+
 /** Whose analysis a file's tempo and key are. */
 export type AnalysisSource = 'rekordbox' | 'rbxport';

@@ -45,6 +45,7 @@ export function songLine(s: SongFeatures): string {
 	const genres = topGenres(s);
 	if (genres.length > 0) parts.push(genres.join(', '));
 	if (s.bpm !== null) parts.push(`${s.bpm} bpm`);
+	if (s.styles.length > 0) parts.push(`sounds like ${s.styles.join(', ')}`);
 	if (s.popularity !== null) parts.push(`pop ${s.popularity}`);
 	if (s.firstHeardYear !== null) parts.push(`first heard ${s.firstHeardYear}`);
 	return parts.join(' | ');
@@ -57,7 +58,8 @@ export function playlistBlock(p: PlaylistProfile, ref: string, samples = 6): str
 	if (p.popularity !== null) head += ` · median pop ${p.popularity}`;
 	if (p.topGenres.length > 0) head += ` · ${p.topGenres.slice(0, 5).join(', ')}`;
 	const lines = [head];
-	if (p.description) lines.push(`  about: ${p.description.slice(0, 140)}`);
+	// The owner's own words for what the playlist holds; Spotify caps them at 300 characters.
+	if (p.description) lines.push(`  about: ${p.description}`);
 	if (p.topArtists.length > 0) lines.push(`  artists: ${p.topArtists.join(', ')}`);
 	for (const s of p.samples.slice(0, samples)) {
 		lines.push(`  · ${s.title} — ${s.artists} (${s.year ?? '?'})`);
@@ -71,19 +73,22 @@ export function catalogText(profiles: PlaylistProfile[]): string {
 }
 
 const FIELDS =
-	'release year | length | the artists\' genres | bpm | popularity (0–100, Spotify) | the year the person first played it';
+	'release year | length | the artists\' genres | bpm | the styles a model hears in the audio, when downloaded | ' +
+	'popularity (0–100, Spotify) | the year the person first played it';
 
 // ------------------------------------------------------- songs → playlists
 
 const SONGS_SYSTEM = `You sort a person's songs into their own Spotify playlists. Each playlist has a theme you must infer from its \
-name, its songs, era, genres and artists. Themes can be a genre, an era ("70-90-tal" = songs released 1970–1999), \
+name, its songs, era, genres and artists. Where a playlist has an "about" line, that is the person's own description \
+of what belongs there: it overrides what you would infer, including what it says does not belong. Themes can be a genre, an era ("70-90-tal" = songs released 1970–1999), \
 a language or country ("Svidish" = Swedish), a mood, an activity, a setting, or the person's gut feel — judge by \
 how well the song would sit next to the listed songs, not by genre tags alone. Swedish names are common \
 (e.g. "Långa låtar" = long songs, "Nostalgi" = songs from their youth, "Tagg" = hyped).
 
 Each song line has: ${FIELDS}. A playlist line has the same figures as ranges over its songs \
 (5th–95th percentile), so they show what the playlist really holds. "closest by data" lists the playlists that \
-match on artists and genres; use it as a hint, not an answer.
+match on artists, genres and Spotify's song radios ("radio links": how many of the playlist's songs Spotify's radios \
+connect this song with); use it as a hint, not an answer.
 
 For each song, pick the playlists it clearly belongs in, best first. A song may fit several. Rate each pick: \
 3 = belongs there without doubt, 2 = good fit, 1 = plausible. Use 3 sparingly — only when the song is an obvious \
@@ -168,8 +173,9 @@ Return {"songs":[{"s":0,"fits":[{"p":12,"c":3,"why":"max 6 words"}],"new":"name"
 
 const PLAYLIST_SYSTEM = `You decide which songs belong in one of a person's Spotify playlists. Infer what the playlist is about from its \
 name, description and songs — it may be a genre, an era, a language, a mood, a setting or plain gut feel — and \
-judge each candidate by how naturally it would sit next to those songs. Respect hard rules the name or songs \
-imply (an era, a language, song length). Song lines give: ${FIELDS}.
+judge each candidate by how naturally it would sit next to those songs. The "about" line, when there is one, is \
+the person's own description: follow it over your inference, including what it says does not belong. Respect hard \
+rules the name, description or songs imply (an era, a language, song length). Song lines give: ${FIELDS}.
 
 Rate the songs that fit: 3 = belongs there without doubt, 2 = good fit, 1 = plausible, each with a reason of at \
 most 6 words. Leave out every song that doesn't fit. Reply with JSON only.`;

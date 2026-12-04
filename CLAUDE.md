@@ -34,7 +34,10 @@ second service in the same stack and database.
 - Spotidata reads the engine through `deckhand.recordings` (tempo, key, what
   is downloaded; `src/lib/server/engine/recordings.ts`), which falls back to
   an empty stand-in while the schema doesn't exist. Tempo and key come only
-  from the real files.
+  from the real files. How a file sounds (`deckhand.sounds` by content hash,
+  `deckhand.recording_sounds` by ISRC) is Essentia's Discogs-EffNet in
+  `sound.rs`; its mel front end must keep matching Essentia's
+  (`mel_frames_match_essentia`), or the embeddings stop meaning anything.
 - Spotify is read only through Spotidata (`/api/engine/*`, so through
   `spotifyFetch` and the one rate limiter), never directly. Against the real
   account from a test engine, only read; don't keep playlists.

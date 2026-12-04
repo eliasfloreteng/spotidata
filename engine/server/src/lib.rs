@@ -11,6 +11,7 @@ mod library;
 mod push;
 mod rekordbox;
 mod scan;
+pub mod sound;
 mod spotidata;
 mod spotify;
 mod store;
@@ -40,6 +41,9 @@ pub struct Config {
     /// The Postgres database whose `deckhand` schema holds the server's state,
     /// which is Spotidata's.
     pub database: Database,
+    /// The model that hears how tracks sound (`sound.rs`), with its `.json`
+    /// beside it; without one the server does not listen.
+    pub sound_model: Option<PathBuf>,
 }
 
 /// Connects to the database and brings its `deckhand` schema up to date,
@@ -63,7 +67,7 @@ impl Server {
     /// the scanner, the analysis workers, the download queue and the Spotify
     /// sync, as tasks of the current tokio runtime, which keeps them running.
     pub async fn start(config: Config) -> Result<Self> {
-        let Config { music, data, analysis_threads, spotidata, database } = config;
+        let Config { music, data, analysis_threads, spotidata, database, sound_model } = config;
         std::fs::create_dir_all(&data)?;
         std::fs::create_dir_all(&music)?;
 
@@ -90,6 +94,16 @@ impl Server {
             });
         }
         worker::spawn(analysis_threads, music.clone(), store.clone(), blobs.clone());
+        match sound_model.filter(|path| path.exists()) {
+            Some(path) => {
+                let loaded = tokio::task::spawn_blocking(move || sound::Listener::load(&path, 1)).await?;
+                match loaded {
+                    Ok(listener) => worker::spawn_listening(Arc::new(listener), music.clone(), store.clone()),
+                    Err(e) => warn!(error = %e, "could not load the sound model; not listening"),
+                }
+            }
+            None => info!("no sound model; not listening"),
+        }
 
         let push = push::Push::new(store.clone());
         if push.is_configured() {

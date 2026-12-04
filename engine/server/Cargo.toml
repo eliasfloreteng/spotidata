@@ -56,6 +56,9 @@ cbc = "0.2.1"
 md5 = { package = "md-5", version = "0.11.0" }
 base64 = "0.23.1"
 jsonwebtoken = { version = "12.0.0", features = ["aws_lc_rs"] }
+rubato = "5"
+realfft = "3"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls"] }
 
 [dev-dependencies]
 tempfile = "3"

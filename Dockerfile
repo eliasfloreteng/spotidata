@@ -10,10 +10,12 @@
 FROM rust:1-bookworm AS engine-build
 WORKDIR /src
 COPY engine/ ./
-# The Pi has little memory to spare: two jobs, and caches between builds.
+# The Pi has little memory to spare: two jobs, and caches between builds,
+# ONNX Runtime's prebuilt library (ort downloads it) among them.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
+    --mount=type=cache,target=/root/.cache/ort.pyke.io \
     CARGO_BUILD_JOBS=2 cargo build --release --locked -p deckhand-server \
     && cp target/release/deckhand-server /deckhand-server
 
@@ -22,7 +24,14 @@ FROM debian:bookworm-slim AS engine
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=engine-build /deckhand-server /usr/local/bin/deckhand-server
-ENV DECKHAND_MUSIC=/music DECKHAND_DATA=/data DECKHAND_BIND=0.0.0.0:8080
+# The model that hears how tracks sound (server/src/sound.rs): Essentia's
+# Discogs-EffNet, CC BY-NC-SA 4.0, with the metadata that names its styles.
+ADD --checksum=sha256:a280825b334797cf677939db8cd5762c0392aedd0ca6415dbc1cd083f045e43c \
+    https://essentia.upf.edu/models/feature-extractors/discogs-effnet/discogs-effnet-bsdynamic-1.onnx /usr/share/deckhand/
+ADD --checksum=sha256:a2e85b2e7372d5f8e0f35bdd6aeae1139f101087d183d0b2fb60b0ea0f01a0ff \
+    https://essentia.upf.edu/models/feature-extractors/discogs-effnet/discogs-effnet-bsdynamic-1.json /usr/share/deckhand/
+ENV DECKHAND_MUSIC=/music DECKHAND_DATA=/data DECKHAND_BIND=0.0.0.0:8080 \
+    DECKHAND_SOUND_MODEL=/usr/share/deckhand/discogs-effnet-bsdynamic-1.onnx
 EXPOSE 8080
 # Traefik routes to the container only once it is healthy: check every two
 # seconds while it starts, so a deploy is a few seconds without the engine

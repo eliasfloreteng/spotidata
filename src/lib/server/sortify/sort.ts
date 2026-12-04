@@ -12,7 +12,7 @@ import {
 	models,
 	type AiState
 } from './ai.ts';
-import { getSnapshot, profileContains, type Candidate, type ObjectiveFit, type Snapshot } from './engine.ts';
+import { getSnapshot, profileContains, SOUNDS_ALIKE, type Candidate, type ObjectiveFit, type Snapshot } from './engine.ts';
 import { proposePlaylists, topGenres, type Verdict } from './prompts.ts';
 import { tracksByIds, type SortifyTrack } from './tracks.ts';
 import { addTracks } from './writes.ts';
@@ -94,8 +94,10 @@ export function score(s: Suggestion): number {
 /** Strong enough to be ticked before the user looks at it. */
 export function isStrong(s: Suggestion): boolean {
 	if (s.ai) return s.ai.confidence === 3 || (s.ai.confidence === 2 && (s.objective?.score ?? 0) >= 0.2);
-	// Without a verdict, only a near-certain data match (many shared artists, same genres).
-	return !s.rejectedByAI && (s.objective?.score ?? 0) >= 0.95;
+	// Without a verdict, only a near-certain data match: shared artists, the same
+	// genres and radios that keep pointing there. Half of these are right on the
+	// recall test's held-out songs, and most of the rest are plausible.
+	return !s.rejectedByAI && (s.objective?.score ?? 0) >= 1.4;
 }
 
 function reason(s: Suggestion): string | undefined {
@@ -376,7 +378,7 @@ export async function playlistsTab(minPlays: number): Promise<ProfileJson[]> {
 		.sort((a, b) => b.waiting - a.waiting || a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
 }
 
-interface FillRow {
+export interface FillRow {
 	candidate: Candidate;
 	suggestion: Suggestion;
 }
@@ -384,9 +386,9 @@ interface FillRow {
 /**
  * Songs that could go into one playlist, best first — including songs already
  * reviewed in the queue, since a playlist can fill up long after its songs went
- * by.
+ * by. "Best" weighs the fit with how much the song is played.
  */
-function fillRows(ctx: Context, playlistId: string, limit = 60): FillRow[] {
+export function fillRows(ctx: Context, playlistId: string, limit = 60): FillRow[] {
 	const out: FillRow[] = [];
 	for (const c of ctx.candidates) {
 		if (c.inPlaylists.includes(playlistId) || dismissed(ctx, c.song, playlistId) || holds(ctx, c, playlistId)) continue;
@@ -394,8 +396,27 @@ function fillRows(ctx: Context, playlistId: string, limit = 60): FillRow[] {
 		if (s.ai === undefined && (s.objective?.score ?? 0) < 0.25) continue;
 		out.push({ candidate: c, suggestion: s });
 	}
-	out.sort((a, b) => score(b.suggestion) - score(a.suggestion) || b.candidate.priority - a.candidate.priority);
-	return out.slice(0, limit);
+	// Most played first among the songs that fit, so the list starts where
+	// sorting pays off most; each further song by the same artist steps back, so
+	// one artist does not fill the page the model judges. A song that sounds
+	// like the playlist moves up, by up to 0.8 from a cosine of 0.1 to 0.4
+	// (SOUNDS_ALIKE); one that doesn't, or has no file yet, loses nothing.
+	// Against the held-out songs that have a file, fill@30 0.25 → 0.33.
+	const sounds = (r: FillRow) => {
+		const sim = r.suggestion.objective?.sound;
+		return sim === undefined ? 0 : 0.8 * Math.max(0, Math.min(1, (sim - 0.1) / (SOUNDS_ALIKE - 0.1)));
+	};
+	const key = (r: FillRow) => score(r.suggestion) + 0.1 * Math.log2(1 + r.candidate.features.plays) + sounds(r);
+	out.sort((a, b) => key(b) - key(a) || b.candidate.priority - a.candidate.priority);
+	const byArtist = new Map<string, number>();
+	const ranked = out.map((r) => {
+		const artist = r.candidate.features.artistIds[0] ?? '';
+		const before = byArtist.get(artist) ?? 0;
+		byArtist.set(artist, before + 1);
+		return { r, k: key(r) - 0.1 * before };
+	});
+	ranked.sort((a, b) => b.k - a.k);
+	return ranked.slice(0, limit).map(({ r }) => r);
 }
 
 export interface FillJson {

@@ -432,6 +432,51 @@ impl Store {
         Ok(())
     }
 
+    /// An audio file the model has not heard yet (or another model heard),
+    /// newest first; `skip` are being heard already.
+    pub async fn next_unheard(&self, model: &str, skip: &HashSet<String>) -> Result<Option<(String, String)>> {
+        let skip: Vec<&str> = skip.iter().map(String::as_str).collect();
+        Ok(sqlx::query_as(
+            "select f.name, f.hash from files f
+              where f.state <> 'other' and f.name <> all($2)
+                and not exists (select 1 from sounds s where s.hash = f.hash and s.model = $1)
+              order by f.mtime desc limit 1",
+        )
+        .bind(model)
+        .bind(skip)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Records what the model heard in the file with this content, or why it
+    /// could not hear it.
+    pub async fn heard(&self, hash: &str, model: &str, sound: std::result::Result<&crate::sound::Sound, &str>) -> Result<()> {
+        let (embedding, styles, error) = match sound {
+            Ok(sound) => {
+                let styles: serde_json::Map<String, serde_json::Value> = sound
+                    .styles
+                    .iter()
+                    .map(|(name, p)| (name.clone(), serde_json::json!((f64::from(*p) * 1000.0).round() / 1000.0)))
+                    .collect();
+                (Some(sound.embedding.clone()), Some(Json(serde_json::Value::Object(styles))), None)
+            }
+            Err(error) => (None, None, Some(error)),
+        };
+        sqlx::query(
+            "insert into sounds (hash, model, embedding, styles, error) values ($1, $2, $3, $4, $5)
+             on conflict (hash) do update set model = excluded.model, embedding = excluded.embedding,
+                 styles = excluded.styles, error = excluded.error, heard_at = now()",
+        )
+        .bind(hash)
+        .bind(model)
+        .bind(embedding)
+        .bind(styles)
+        .bind(error)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// The file whose content has this hash, if the folder holds one.
     pub async fn by_hash(&self, hash: &str) -> Result<Option<String>> {
         Ok(sqlx::query_scalar("select name from files where hash = $1 order by first_seen, name limit 1")
@@ -599,6 +644,37 @@ pub(crate) mod tests {
                 .unwrap();
         let codes: Vec<_> = codes.iter().map(Option::as_deref).collect();
         assert_eq!(codes, [Some("1A"), Some("2B"), Some("5B"), Some("12B"), Some("12B"), None, None]);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn files_are_heard_once_per_model(_: PgPoolOptions, options: PgConnectOptions) {
+        let store = store(options).await;
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        store.upsert("old.flac", 1, 1_000, &a, State::Ready, None).await.unwrap();
+        store.upsert("new.flac", 1, 2_000, &b, State::Ready, None).await.unwrap();
+        sqlx::query("update files set isrc = 'GBDUW0000059', isrc_read = true where name = 'old.flac'")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let none = HashSet::new();
+        assert_eq!(store.next_unheard("m1", &none).await.unwrap().map(|f| f.0).as_deref(), Some("new.flac"));
+        let skip = HashSet::from(["new.flac".to_owned()]);
+        assert_eq!(store.next_unheard("m1", &skip).await.unwrap().map(|f| f.0).as_deref(), Some("old.flac"));
+
+        let sound = crate::sound::Sound {
+            embedding: vec![0.5; crate::sound::EMBEDDING],
+            styles: vec![("Electronic---House".to_owned(), 0.43219)],
+        };
+        store.heard(&a, "m1", Ok(&sound)).await.unwrap();
+        store.heard(&b, "m1", Err("no audio")).await.unwrap();
+        assert!(store.next_unheard("m1", &none).await.unwrap().is_none());
+        // Only what was heard reaches Spotidata, by the file's ISRC.
+        let (isrc, styles): (String, Json<serde_json::Value>) =
+            sqlx::query_as("select isrc, styles from recording_sounds").fetch_one(store.pool()).await.unwrap();
+        assert_eq!(isrc, "GBDUW0000059");
+        assert_eq!(styles.0, serde_json::json!({ "Electronic---House": 0.432 }));
+        // Another model hears every file again.
+        assert!(store.next_unheard("m2", &none).await.unwrap().is_some());
     }
 
     #[sqlx::test(migrations = false)]

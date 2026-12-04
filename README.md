@@ -62,7 +62,7 @@ exception.
 | `bun run db:reset` | Backs up the OAuth grant, recreates the DB, restores it |
 | `bun run db:backup -- --full` | `pg_dump` alongside the grant |
 | `bun run db:generate` | New migration + guard against touching the queue schema |
-| `bun scripts/sortify-recall.ts [--model]` | Sortify's held-out recall test |
+| `bun scripts/sortify-recall.ts [--model] [--downloaded] [--descriptions=f.json]` | Sortify's held-out recall test |
 | `cd engine && cargo test` | The engine's tests (need a Postgres in `DATABASE_URL`, see Deckhand's engine) |
 
 ## Design decisions worth knowing
@@ -354,32 +354,52 @@ suggestions (`sortify_dismissals`) or the reviewed songs keyed on it.
 **Suggestions are the data's match plus the model's verdict.** The data side
 (`sortify/engine.ts`) profiles every eligible playlist — its artists, its
 artists' Spotify genres TF-IDF weighted across the library, its release years
-(and whether they are a rule: an era playlist), when its songs were first heard
-— and scores each liked song against it: shared artists and genre similarity,
-plus or minus for an era, and a lift where the playlist's name reads like one
-of the song's genres, for playlists too young to have a profile. It is built in
-one pass, about a second, and kept in memory until a sync lands or a write
-moves it. The model (OpenRouter, `openai/gpt-6-luna` by default) gets the
-playlist catalog — kept byte-identical between requests so the providers bill
-it at the cache rate — and a page of songs with the data's matches as hints,
-and rates each fit 1–3. A playlist it saw and passed over is marked down. Every
-verdict is stored, so nothing is asked twice, and every request is logged with
-its cost (`sortify_ai_requests`).
+(and whether they are a rule: an era playlist), when its songs were first heard,
+the words of its description, and which songs' radios point into it — and
+scores each liked song against it: shared artists and genre similarity, the
+song's radio links (songs of the playlist in the song's radio, and songs whose
+radio has it, `1 − e^(−links/4)`), plus or minus for an era, and a lift where
+the playlist's name or description names one of the song's genres or artists,
+worth most for playlists too young to have a profile. It is built in one pass,
+about a second, and kept in memory until a sync lands or a write moves it. The
+model (OpenRouter, `openai/gpt-6-luna` by default) gets the playlist catalog —
+kept byte-identical between requests so the providers bill it at the cache rate
+— and a page of songs with the data's matches as hints, and rates each fit 1–3.
+A playlist's description is printed in full and is the person's own word on
+what belongs: it overrides what the model infers from the songs. A playlist it
+saw and passed over is marked down. Every verdict is stored, so nothing is
+asked twice, and every request is logged with its cost (`sortify_ai_requests`).
 
-Spotify's artist genres are the only genre data left, and they earn their
-place. On Sortify's held-out test — 80 liked songs that sit in playlists are
-taken out of them, and each method has to find them again —
-`bun scripts/sortify-recall.ts --model` measures recall within the top three:
+The song radios carry the most. On Sortify's held-out test — 80 liked songs
+that sit in playlists are taken out of them, and each method has to find them
+again — `bun scripts/sortify-recall.ts` measures recall within the top three
+(song → playlists) and, filling one playlist, how often the song is among the
+first 30 the playlist's list offers:
 
-| Method | Recall@3 | Was (MusicBrainz) |
+| Method | Recall@3 | Fill@30 |
 |---|---|---|
-| Data only, as the app ranks it | 0.59 | 0.55 |
-| Data only, without artist genres | 0.56 | |
-| `openai/gpt-6-luna` + data hints | 0.71 | 0.60 |
-| `openai/gpt-6-luna` + data hints, without artist genres | 0.64 | |
+| Data only, as the app ranks it | 0.79 | 0.30 |
+| Data only, without song radios | 0.60 | 0.23 |
+| Data only, without artist genres | 0.81 | 0.28 |
+| `openai/gpt-6-luna` + data hints (before radios) | 0.71 | |
 
-Across six samples the genres add four to six points every time. The model run
-spends about $0.03 for the 160 songs.
+Across four samples the radios add about eighteen points of recall; with them
+the artist genres no longer add to recall, though they still helped the fill
+list here. The model was last measured before the radios (`--model`, about $0.03
+for the 160 songs). `--descriptions=drafts.json` tries playlist descriptions
+before they are written to Spotify: the drafted set lifted fill@30 by three to
+four points on every sample.
+
+**A playlist's fill list ranks by fit, plays and sound.** The candidates for
+one playlist (`/sort/playlists/{id}`) are the songs that fit it, best first by
+the fit plus a little for how often the song is played, each further song by
+the same artist stepped back so one artist does not fill the page the model
+judges. A song whose file the engine has heard and that sounds like the
+playlist's songs moves up (Deckhand's engine › Sounds): by up to 0.8 as the
+cosine of the two rises from 0.1 to 0.4. It never moves a song down, and it is
+not part of the song → playlists match, where it pulled songs toward every
+playlist that sounds alike (recall@3 0.81 → 0.59). On held-out songs that have
+a file (`--downloaded`), fill@30 goes from 0.25 to 0.33.
 
 **A write lands in the mirror at once.** Adding to a playlist appends the rows
 to `playlist_tracks` as soon as Spotify accepts them, so the feed never offers
@@ -573,7 +593,8 @@ the two is Postgres's to hold:
   is its own: which playlists are kept, which download got which recording,
   what keeping them did (activity), the `.m3u8` it wrote for each.
 - **Spotidata reads the engine.** `deckhand.recordings` (above) for tempo,
-  key and what is downloaded; the MCP role may read the engine's tables but
+  key and what is downloaded, `deckhand.recording_sounds` for how each
+  sounds (below); the MCP role may read the engine's tables but
   its phones (`devices`) and `meta`, which holds the sources' passes.
 - **Spotify only through Spotidata.** The engine has no Spotify sign-in. What
   needs Spotify goes through Spotidata's `/api/engine/*`, and so through
@@ -716,6 +737,30 @@ Removing a track on Spotify takes it out of the playlist file, never out of
 the folder. A playlist you stop keeping loses its file, unless it was edited
 since. The checks can be paused from the app; what they do is kept as
 activity (the last 500 entries).
+
+### Sounds
+
+The engine listens to every audio file in the folder, one at a time in the
+background, newest first, yielding to analysis: Essentia's
+[Discogs-EffNet](https://essentia.upf.edu/models/feature-extractors/discogs-effnet/)
+(`server/src/sound.rs`, ONNX Runtime through `ort`) hears three half-minute
+excerpts, at 20, 50 and 80% of the track, through a mel front end that
+reproduces Essentia's within 0.1% (a test pins it against Essentia's own
+output), and on a real track names the same styles as Essentia does. What it heard goes
+into `deckhand.sounds`, keyed by the file's content hash: a 1280-number
+embedding, where tracks that sound alike lie close, averaged over the
+excerpts, and the ten Discogs styles it hears most with how sure it is. A file
+it cannot hear is recorded with why, and not tried again; another model hears
+every file again. `deckhand.recording_sounds` gives it by ISRC, through the
+file `deckhand.recordings` picks. About three seconds a track on a laptop.
+
+The model and its style names (18 MB, CC BY-NC-SA 4.0, so for this
+non-commercial use only) are fetched into the image at build time, checked by
+hash, at `/usr/share/deckhand/`; `DECKHAND_SOUND_MODEL` points elsewhere, and
+without the file the engine does not listen. Sortify centres the embeddings on
+the library's mean, compares a song with a playlist's mean (from five heard
+songs), and uses it in the fill list (Sortify, above); its prompts name the
+styles a song "sounds like".
 
 ### Develop
 

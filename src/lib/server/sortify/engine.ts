@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { query } from '../db/index.ts';
 import { eligiblePlaylists, type CatalogPlaylist } from './catalog.ts';
 import { currentVersion } from './version.ts';
-import { recordings as downloaded } from '../engine/recordings.ts';
+import { recordings as downloaded, sounds as heard } from '../engine/recordings.ts';
 
 /**
  * The objective half of sorting: what a song is, what each playlist holds, how
@@ -33,6 +33,8 @@ export interface SongFeatures {
 	year: number | null;
 	durationMs: number;
 	bpm: number | null;
+	/** The Discogs styles the engine's model hears in the downloaded file, strongest first. */
+	styles: string[];
 	popularity: number | null;
 	/** Completed plays, past 30 s. */
 	plays: number;
@@ -63,6 +65,15 @@ export interface PlaylistProfile {
 	samples: Array<{ title: string; artists: string; year: number | null }>;
 	/** Name words that may name a genre ("disco"), for playlists too new to have a profile. */
 	nameTokens: string[];
+	/**
+	 * The description, lower-cased with its "Not …" sentences dropped, padded
+	 * with spaces: what it says belongs, to find the genres and artists it names.
+	 */
+	describes: string;
+	/** Recording → how many of the playlist's songs have it in their Spotify radio. */
+	radioIn: Map<string, number>;
+	/** The mean sound of its downloaded songs (unit length), once enough of them are downloaded. */
+	sound: Float32Array | null;
 }
 
 export interface ObjectiveFit {
@@ -70,7 +81,16 @@ export interface ObjectiveFit {
 	score: number;
 	/** Short and human: "3× Weezer", "1972–1998". */
 	reasons: string[];
+	/**
+	 * Cosine between the song's sound and the playlist's (its songs' mean),
+	 * when both have been heard: about 0 for an unrelated pair, 0.4 and up for
+	 * one that sounds alike.
+	 */
+	sound?: number;
 }
+
+/** A sound this close to the playlist's counts as sounding like it. */
+export const SOUNDS_ALIKE = 0.4;
 
 export interface Candidate {
 	song: string;
@@ -104,9 +124,13 @@ export interface Snapshot {
 export interface EngineOptions {
 	/** Use Spotify's artist genres at all. Off only to measure what they add. */
 	genres: boolean;
+	/** Use the songs' Spotify radios. Off only to measure what they add. */
+	radio: boolean;
+	/** Use how the downloaded files sound. Off only to measure what it adds. */
+	sound: boolean;
 }
 
-export const DEFAULT_ENGINE: EngineOptions = { genres: true };
+export const DEFAULT_ENGINE: EngineOptions = { genres: true, radio: true, sound: true };
 
 // ------------------------------------------------------------- the data
 
@@ -118,6 +142,10 @@ export interface LibraryData {
 	members: Map<string, string[]>;
 	playlists: CatalogPlaylist[];
 	artistGenres: Map<string, string[]>;
+	/** Recording → the library recordings in its Spotify radio (`song_radio_tracks`). */
+	radios: Map<string, Set<string>>;
+	/** Recording → how its downloaded file sounds: a unit-length embedding, centred on the library's mean. */
+	sounds: Map<string, Float32Array>;
 }
 
 interface RecordingRow {
@@ -136,9 +164,9 @@ interface RecordingRow {
 }
 
 export async function loadLibrary(options: EngineOptions = DEFAULT_ENGINE): Promise<LibraryData> {
-	// Tempo only where Deckhand has the file and analysed it (engine/recordings.ts).
-	const rec = await downloaded();
-	const [recordingRows, artistRows, likedRows, memberRows, playlists] = await Promise.all([
+	// Tempo and sound only where Deckhand has the file and analysed it (engine/recordings.ts).
+	const [rec, soundsView] = await Promise.all([downloaded(), heard()]);
+	const [recordingRows, artistRows, likedRows, memberRows, playlists, radioRows, soundRows] = await Promise.all([
 		query<RecordingRow>(sql`
 			select ct.id,
 			       spotidata.sortify_song_key(ct.title, ct.id, ct.primary_artist_id) as song,
@@ -184,8 +212,40 @@ export async function loadLibrary(options: EngineOptions = DEFAULT_ENGINE): Prom
 			 where st.canonical_track_id is not null
 			 order by pt.playlist_id, pt.position
 		`),
-		eligiblePlaylists()
+		eligiblePlaylists(),
+		// A radio is fetched for one Spotify copy of a recording; its tracks are
+		// matched to the library by Spotify id, else by ISRC.
+		options.radio
+			? query<{ seed: string; recording: string }>(sql`
+				select distinct st.canonical_track_id as seed, coalesce(rt.canonical_track_id, ct.id) as recording
+				  from song_radio_tracks srt
+				  join spotify_tracks st on st.id = srt.seed_track_id
+				  left join spotify_tracks rt on rt.id = srt.track_id
+				  left join canonical_tracks ct on rt.canonical_track_id is null and ct.isrc = srt.isrc
+				 where st.canonical_track_id in (select canonical_track_id from library_canonical)
+				   and coalesce(rt.canonical_track_id, ct.id) in (select canonical_track_id from library_canonical)
+				   and coalesce(rt.canonical_track_id, ct.id) <> st.canonical_track_id
+			`)
+			: Promise.resolve([]),
+		options.sound
+			? query<{ id: string; embedding: number[]; styles: Record<string, number> }>(sql`
+				select lc.canonical_track_id as id, s.embedding, s.styles
+				  from library_canonical lc
+				  join canonical_tracks ct on ct.id = lc.canonical_track_id
+				  join ${soundsView} s on s.isrc = upper(ct.isrc)
+			`)
+			: Promise.resolve([])
 	]);
+	const styles = new Map(
+		soundRows.map((r) => [
+			r.id,
+			Object.entries(r.styles)
+				.filter(([, p]) => p >= 0.1)
+				.sort((a, b) => b[1] - a[1])
+				.slice(0, 3)
+				.map(([name]) => name.split('---').pop() ?? name)
+		])
+	);
 
 	const names = new Map<string, string>();
 	const artistGenres = new Map<string, string[]>();
@@ -213,6 +273,7 @@ export async function loadLibrary(options: EngineOptions = DEFAULT_ENGINE): Prom
 			year: r.year,
 			durationMs: r.duration_ms,
 			bpm: r.bpm,
+			styles: styles.get(r.id) ?? [],
 			popularity: r.popularity,
 			plays: r.plays,
 			skips: r.skips,
@@ -228,14 +289,53 @@ export async function loadLibrary(options: EngineOptions = DEFAULT_ENGINE): Prom
 		members.set(m.playlist_id, list);
 	}
 
+	const radios = new Map<string, Set<string>>();
+	for (const r of radioRows) {
+		const set = radios.get(r.seed) ?? new Set<string>();
+		set.add(r.recording);
+		radios.set(r.seed, set);
+	}
+
 	return {
 		recordings,
 		liked: likedRows.map((l) => ({ trackId: l.track_id, recording: l.recording, likedAt: l.liked_at })),
 		members,
 		playlists,
-		artistGenres
+		artistGenres,
+		radios,
+		sounds: centreSounds(new Map(soundRows.map((r) => [r.id, Float32Array.from(r.embedding)])))
 	};
 }
+
+/** Unit length, in place. */
+function normalise(v: Float32Array): Float32Array {
+	let n = 0;
+	for (const x of v) n += x * x;
+	n = Math.sqrt(n);
+	if (n > 0) for (let i = 0; i < v.length; i++) v[i]! /= n;
+	return v;
+}
+
+/**
+ * Embeddings as the sorter compares them: centred on the mean of them all, so
+ * what every song shares (it is music) drops out and the cosine between two
+ * songs says how they differ, then made unit length.
+ */
+export function centreSounds(raw: Map<string, Float32Array>): Map<string, Float32Array> {
+	const first = raw.values().next().value;
+	if (!first) return new Map();
+	const mean = new Float32Array(first.length);
+	for (const v of raw.values()) for (let i = 0; i < mean.length; i++) mean[i]! += v[i]! / raw.size;
+	const out = new Map<string, Float32Array>();
+	for (const [id, v] of raw) out.set(id, normalise(v.map((x, i) => x - mean[i]!)));
+	return out;
+}
+
+const dot = (a: Float32Array, b: Float32Array) => {
+	let s = 0;
+	for (let i = 0; i < a.length; i++) s += a[i]! * b[i]!;
+	return s;
+};
 
 // ------------------------------------------------------------- genres
 
@@ -276,6 +376,17 @@ function nameTokens(name: string): string[] {
 		.filter((t) => t.length >= 3 && !STOPWORDS.has(t));
 }
 
+/** Lower case, words separated by single spaces, so "Trip-hop" reads as "trip hop". */
+const plain = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}$&']+/gu, ' ').trim();
+
+/** What a description says belongs: every sentence but those saying what does not. */
+function describes(description: string): string {
+	const kept = description
+		.split(/(?<=[.!?])\s+/)
+		.filter((sentence) => !/^(not|nothing|never|no)\b/i.test(sentence.trim()));
+	return ` ${plain(kept.join(' '))} `;
+}
+
 function range(values: number[], min: number, low: number, high: number): [number, number] | null {
 	if (values.length < min) return null;
 	const s = [...values].sort((a, b) => a - b);
@@ -288,10 +399,23 @@ const byCountThenName = <K extends string>(a: [K, number], b: [K, number]) =>
 export function buildProfile(
 	playlist: CatalogPlaylist,
 	members: SongFeatures[],
-	weights: GenreWeights
+	weights: GenreWeights,
+	radios: Map<string, Set<string>> = new Map(),
+	sounds: Map<string, Float32Array> = new Map()
 ): PlaylistProfile {
 	const seen = new Set<string>();
 	const unique = members.filter((m) => !seen.has(m.song) && seen.add(m.song));
+
+	const radioIn = new Map<string, number>();
+	for (const m of unique) for (const r of radios.get(m.recording) ?? []) radioIn.set(r, (radioIn.get(r) ?? 0) + 1);
+
+	const withSound = unique.map((m) => sounds.get(m.recording)).filter((v): v is Float32Array => v !== undefined);
+	let sound: Float32Array | null = null;
+	if (withSound.length >= 5) {
+		sound = new Float32Array(withSound[0]!.length);
+		for (const v of withSound) for (let i = 0; i < sound.length; i++) sound[i]! += v[i]!;
+		normalise(sound);
+	}
 
 	const artistCounts = new Map<string, number>();
 	const artistNames = new Map<string, string>();
@@ -344,7 +468,10 @@ export function buildProfile(
 		songKeys: new Set(members.map((m) => m.song)),
 		recordings: new Set(members.map((m) => m.recording)),
 		samples,
-		nameTokens: nameTokens(playlist.name)
+		nameTokens: nameTokens(playlist.name),
+		describes: describes(playlist.description),
+		radioIn,
+		sound
 	};
 }
 
@@ -355,11 +482,18 @@ export const profileContains = (p: PlaylistProfile, s: SongFeatures) =>
 
 /**
  * How well a song matches each playlist on hard data, best first; playlists
- * already holding it are skipped. Shared artists and genre similarity carry the
- * score; an era playlist adds or subtracts for the year; a name that reads like
- * one of the song's genres lifts a playlist too young to have a profile.
+ * already holding it are skipped. Shared artists, genre similarity and the
+ * songs' Spotify radios carry the score; an era playlist adds or subtracts for
+ * the year; a name that reads like one of the song's genres lifts a playlist
+ * too young to have a profile.
  */
-export function fitsFor(song: SongFeatures, profiles: PlaylistProfile[], weights: GenreWeights): ObjectiveFit[] {
+export function fitsFor(
+	song: SongFeatures,
+	profiles: PlaylistProfile[],
+	weights: GenreWeights,
+	radio: Set<string> = new Set(),
+	sound?: Float32Array
+): ObjectiveFit[] {
 	const vector = weights.vector(song);
 	const norm = Math.sqrt([...vector.values()].reduce((s, w) => s + w * w, 0));
 	const words = new Set([...song.genres.keys()].flatMap((g) => g.split(/[^\p{L}]+/u).filter(Boolean)));
@@ -401,10 +535,46 @@ export function fitsFor(song: SongFeatures, profiles: PlaylistProfile[], weights
 			if (p.size < 15) reasons.push('matches the name');
 		}
 
-		const score = 0.55 * genre + 0.45 * artist + era + name;
-		if (score > 0.08) out.push({ playlistId: p.id, score, reasons });
+		// The description's own words: a genre of the song it names, or one of
+		// the song's artists among its examples. Worth most where the playlist is
+		// too small to have a profile, and the description is all there is.
+		let described = 0;
+		if (p.describes.length > 2) {
+			const genreNamed = [...song.genres.keys()].some((g) => p.describes.includes(` ${plain(g)} `));
+			const artistNamed = song.artistNames.find((a) => a.length >= 3 && p.describes.includes(` ${plain(a)} `));
+			const small = p.size < 15;
+			if (artistNamed) {
+				described += small ? 0.4 : 0.15;
+				if (shared === 0) reasons.push(`${artistNamed} in the description`);
+			}
+			if (genreNamed) {
+				described += small ? 0.35 : 0.1;
+				if (small && !artistNamed) reasons.push('matches the description');
+			}
+		}
+
+		// Spotify's radio for a song is fifty songs listeners play around it. The
+		// links run both ways: songs here in the song's radio, and songs here
+		// whose radio has it. Counted, not normalised by size: a big playlist that
+		// the radios keep pointing into is where the song most likely belongs.
+		let links = p.radioIn.get(song.recording) ?? 0;
+		for (const r of radio) if (p.recordings.has(r)) links++;
+		const radioFit = 1 - Math.exp(-links / 4);
+		if (links > 0) reasons.push(`${links} radio ${links === 1 ? 'link' : 'links'}`);
+
+		// How alike the song and the playlist's songs sound (sound.rs, compared
+		// by cosine). Not in the score: across playlists it pulls a song toward
+		// any that sounds like it (recall@3 0.81 → 0.59 at full weight). Only the
+		// fill list, ranking songs for one playlist, uses it (sort.ts).
+		const similar = sound && p.sound ? dot(sound, p.sound) : undefined;
+
+		const score = 0.55 * genre + 0.45 * artist + era + name + described + 0.8 * radioFit;
+		if (score > 0.08) {
+			if (similar !== undefined && similar >= SOUNDS_ALIKE) reasons.push('sounds like it');
+			out.push({ playlistId: p.id, score, reasons, sound: similar });
+		}
 	}
-	return out.sort((a, b) => b.score - a.score);
+		return out.sort((a, b) => b.score - a.score);
 }
 
 // ------------------------------------------------------------- the snapshot
@@ -422,7 +592,7 @@ export function buildSnapshot({ data, holdOut }: BuildInput): Snapshot {
 			.filter((r) => !holdOut?.has(r))
 			.map((r) => data.recordings.get(r))
 			.filter((m): m is SongFeatures => m !== undefined);
-		return buildProfile(playlist, members, weights);
+		return buildProfile(playlist, members, weights, data.radios, data.sounds);
 	});
 
 	const ownedMembers = new Map<string, Set<string>>();
@@ -463,7 +633,13 @@ export function buildSnapshot({ data, holdOut }: BuildInput): Snapshot {
 			likedAt: rep.likedAt,
 			inPlaylists: holding.map((p) => p.id),
 			priority: care * leftOut,
-			fits: fitsFor(rep.features, open, weights).slice(0, 16)
+			fits: fitsFor(
+				rep.features,
+				open,
+				weights,
+				data.radios.get(rep.features.recording),
+				data.sounds.get(rep.features.recording)
+			).slice(0, 16)
 		});
 	}
 	candidates.sort((a, b) => b.priority - a.priority);

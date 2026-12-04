@@ -3,7 +3,8 @@
 //! Postgres holds its state (in the schema `deckhand`) and
 //! `DECKHAND_DATABASE_ROLE` the role to run as there (Spotidata's `deckhand`,
 //! which may only read Spotidata's views), `DECKHAND_SPOTIDATA` (required)
-//! where Spotidata is; see `lib.rs`.
+//! where Spotidata is, and `DECKHAND_SOUND_MODEL` the model that hears how
+//! tracks sound (`sound.rs`; the image carries it); see `lib.rs`.
 //!
 //! - `deckhand-server` serves, after bringing the schema up to date;
 //! - `deckhand-server migrate` only brings the schema up to date;
@@ -72,6 +73,10 @@ async fn serve() -> Result<()> {
         analysis_threads: env("DECKHAND_ANALYSIS_THREADS", "2").parse().unwrap_or(2),
         spotidata,
         database: database()?,
+        sound_model: Some(PathBuf::from(env(
+            "DECKHAND_SOUND_MODEL",
+            "/usr/share/deckhand/discogs-effnet-bsdynamic-1.onnx",
+        ))),
     })
     .await?;
 
