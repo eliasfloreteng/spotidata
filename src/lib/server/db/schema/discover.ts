@@ -153,8 +153,10 @@ export const discoverFreshOffers = table(
 		artistNames: text().array().notNull().default(sql`'{}'::text[]`),
 		carriers: smallint().notNull(),
 		playlistIds: text().array().notNull().default(sql`'{}'::text[]`),
-		/** Skipped on the page: never sent. */
+		/** Skipped on the page or in Sortify: never sent. */
 		skippedAt: ts(),
+		/** Liked from Sortify; the library has it after the next sync. */
+		likedAt: ts(),
 		/** Appended to the batch's playlist. */
 		sentAt: ts()
 	},

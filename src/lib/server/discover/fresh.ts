@@ -5,13 +5,19 @@ import { iso, thumb } from '../entities/shared.ts';
 import { getMe } from '../ingest/upsert-users.ts';
 import { loadSettings } from '../settings.ts';
 import { canWritePlaylists, readAuthState } from '../spotify/auth.ts';
+import { storeRaw } from '../ingest/raw.ts';
+import { upsertFullTracks } from '../ingest/upsert-tracks.ts';
 import {
 	addPlaylistItems,
+	BATCH,
+	chunk,
 	createPlaylist,
 	getPlaylist,
 	getPlaylistItemIds,
+	getTracks,
 	PAGE,
-	PLAYLIST_ITEMS_PER_REQUEST
+	PLAYLIST_ITEMS_PER_REQUEST,
+	saveTracks
 } from '../spotify/endpoints.ts';
 import { PlaylistScopeError } from '../spotify/errors.ts';
 import { spotifyLink } from '../../utils/spotify-uri.ts';
@@ -176,10 +182,40 @@ export async function ensureWeeklyBatch(): Promise<string | null> {
 	return rows[0]?.week ?? null;
 }
 
-/** After a scoring: the ranking, then the week's batch if it is due. */
+/**
+ * Fetches the songs of the newest batch the catalog doesn't hold yet, one
+ * request per 50. Most come from strangers' playlists, which are stored apart
+ * (`discovered_playlist_tracks`); Sortify's feed and its playlist writes need
+ * the full track, its album and its recording. Returns how many it fetched.
+ */
+export async function hydrateLatestBatch(): Promise<number> {
+	const rows = await query<{ trackId: string }>(sql`
+		select o.track_id as "trackId"
+		  from discover_fresh_offers o
+		 where o.week = (select max(week) from discover_fresh_batches)
+		   and not exists (select 1 from spotify_tracks st
+		                    where st.id = o.track_id and st.canonical_track_id is not null)
+	`);
+	let fetched = 0;
+	for (const ids of chunk(rows.map((r) => r.trackId), BATCH.tracks)) {
+		const found = (await getTracks(ids)).tracks.filter((t): t is NonNullable<typeof t> => t !== null);
+		if (found.length === 0) continue;
+		await db.transaction(async (tx) => {
+			await upsertFullTracks(found, tx);
+			await storeRaw('track', found.filter((t) => t.id).map((t) => ({ id: t.id!, payload: t })), tx);
+		});
+		fetched += found.length;
+	}
+	// The new rows have no recording until the ISRC grouping runs over them.
+	if (fetched > 0) await query(sql`select spotidata.refresh_canonical_tracks()`);
+	return fetched;
+}
+
+/** After a scoring: the ranking, the week's batch if it is due, and its songs in the catalog. */
 export async function refreshFresh(): Promise<void> {
 	await rebuildFresh();
 	await ensureWeeklyBatch();
+	await hydrateLatestBatch();
 }
 
 // ------------------------------------------------------------------ reading
@@ -227,6 +263,8 @@ export interface FreshSong {
 	/** Saved or put in a playlist of yours since it was offered. */
 	inLibrary: boolean;
 	skipped: boolean;
+	/** Liked from Sortify, before the sync has brought it into the library. */
+	liked: boolean;
 	sent: boolean;
 }
 
@@ -260,6 +298,7 @@ export async function freshBatchSongs(week: string): Promise<FreshSong[]> {
 	return query<FreshSong>(sql`
 		select ${songColumns('o')},
 		       o.skipped_at is not null as skipped,
+		       o.liked_at is not null as liked,
 		       o.sent_at is not null as sent
 		  from discover_fresh_offers o
 		 where o.week = ${week}::date
@@ -270,7 +309,7 @@ export async function freshBatchSongs(week: string): Promise<FreshSong[]> {
 /** What the ranking holds beyond every batch so far: next week's candidates. */
 export async function freshNextUp(limit: number): Promise<FreshSong[]> {
 	return query<FreshSong>(sql`
-		select ${songColumns('f')}, false as skipped, false as sent
+		select ${songColumns('f')}, false as skipped, false as liked, false as sent
 		  from discover_fresh_tracks f
 		 where not ${OFFERED}
 		 order by f.rank
@@ -302,12 +341,29 @@ export async function freshStatus(): Promise<FreshStatus> {
 
 // ------------------------------------------------------------------ writing
 
-export async function skipSong(trackId: string, skipped: boolean): Promise<void> {
+/** Turns songs down, or takes that back. A song already sent stays sent. */
+export async function skipSongs(trackIds: string[], skipped: boolean): Promise<void> {
 	await db.execute(sql`
 		update discover_fresh_offers
 		   set skipped_at = ${skipped ? sql`now()` : sql`null`}
-		 where track_id = ${trackId} and sent_at is null
+		 where track_id = ${anyOf(trackIds)} and sent_at is null
 	`);
+}
+
+/**
+ * Saves offered songs to Liked Songs (Sortify's heart). The mirror learns of
+ * it with the next sync; until then `liked_at` keeps the song out of the feed.
+ */
+export async function likeSongs(trackIds: string[]): Promise<string[]> {
+	const offered = await query<{ trackId: string }>(sql`
+		select track_id as "trackId" from discover_fresh_offers where track_id = ${anyOf(trackIds)}
+	`);
+	const ids = offered.map((r) => r.trackId);
+	for (const part of chunk(ids, BATCH.tracks)) {
+		await saveTracks(part);
+		await db.execute(sql`update discover_fresh_offers set liked_at = now() where track_id = ${anyOf(part)}`);
+	}
+	return ids;
 }
 
 export interface SendResult {
@@ -324,7 +380,7 @@ export interface SendResult {
  * Append-only like an automation (`playlists/automations.ts`): what the
  * playlist holds is read live and never added twice, and a song removed from
  * it there stays removed, since a song is sent once. Skipped songs and those
- * saved since they were offered stay out.
+ * liked or saved since they were offered stay out.
  */
 export async function sendBatch(week: string): Promise<SendResult> {
 	const auth = await readAuthState();
@@ -342,7 +398,7 @@ export async function sendBatch(week: string): Promise<SendResult> {
 		select o.track_id as "trackId"
 		  from discover_fresh_offers o
 		 where o.week = ${week}::date and o.skipped_at is null and o.sent_at is null
-		   and not ${ownedBy('o')}
+		   and o.liked_at is null and not ${ownedBy('o')}
 		 order by o.position
 	`);
 

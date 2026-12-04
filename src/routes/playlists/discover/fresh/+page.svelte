@@ -16,8 +16,8 @@
 	const weekLabel = (week: string) =>
 		new Date(`${week}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 
-	/** What "Add to playlist" would send: not skipped, not sent, not saved since. */
-	const pending = $derived(data.songs.filter((s) => !s.skipped && !s.sent && !s.inLibrary).length);
+	/** What "Add to playlist" would send: not skipped, not sent, not liked or saved since. */
+	const pending = $derived(data.songs.filter((s) => !s.skipped && !s.sent && !s.inLibrary && !s.liked).length);
 	const isCurrent = $derived(data.batch !== null && data.batch.week === data.batches[0]?.week);
 
 	/** Rows with a pending form, so their buttons don't take a second press. */
@@ -120,6 +120,7 @@
 					<div class="row1">
 						<span class="name">{s.title}</span>
 						{#if s.inLibrary}<Chip tone="good" title="Saved or in a playlist of yours since it was offered">In library</Chip>{/if}
+						{#if s.liked && !s.inLibrary}<Chip tone="good" title="Liked in Sortify; in the library after the next sync">Liked</Chip>{/if}
 						{#if s.sent}<Chip tone="accent">Sent</Chip>{/if}
 						{#if s.skipped}<Chip>Skipped</Chip>{/if}
 					</div>

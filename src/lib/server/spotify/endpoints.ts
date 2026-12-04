@@ -240,6 +240,10 @@ export const getPlaylistItemsForDiscovery = (id: string, offset: number, limit =
 	});
 
 /** Follows a playlist; either `playlist-modify-*` scope covers it. Answers with no body. */
+/** Saves up to 50 tracks to Liked Songs (`user-library-modify`). */
+export const saveTracks = (ids: string[]) =>
+	spotifyFetch<null>('/me/tracks', { method: 'PUT', body: { ids } });
+
 export const followPlaylist = (id: string) =>
 	spotifyFetch<null>(`/playlists/${id}/followers`, { method: 'PUT', body: { public: false } });
 

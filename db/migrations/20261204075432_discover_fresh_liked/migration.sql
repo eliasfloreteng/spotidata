@@ -1,0 +1,1 @@
+ALTER TABLE "discover_fresh_offers" ADD COLUMN "liked_at" timestamp with time zone;

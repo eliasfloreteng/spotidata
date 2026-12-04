@@ -302,7 +302,8 @@ everything here they are unauthenticated, because the host is tailnet-only.
 |---|---|
 | `GET /api/sortify` | The account, whether the grant covers playlist writes and playback (with the re-authorization link if not), the last sync, the model settings and spend |
 | `POST /api/sortify/refresh` | An incremental sync, unless one ran in the last half hour, so a song liked in Spotify reaches the feed |
-| `GET /api/sortify/feed?source=` | The songs to go through: `unsorted` (liked, in no eligible playlist, newest first), `liked`, or `playlist:<id>` — gzipped, with an ETag |
+| `GET /api/sortify/feed?source=` | The songs to go through: `unsorted` (liked, in no eligible playlist, newest first), `liked`, `discover` (this week's fresh tracks, below), or `playlist:<id>` — gzipped, with an ETag |
+| `POST /api/sortify/discover/like`, `…/discover/skip` | `{tracks}`: save fresh tracks to Liked Songs / turn them down (`skipped: false` takes it back) |
 | `GET /api/sortify/playlists` | Every playlist, with `eligible`, the default `exclusion` and the user's `override` |
 | `PUT /api/sortify/playlists/{id}/eligibility` | `{eligible}`: sort into it or not |
 | `POST /api/sortify/playlists` | `{name, description, tracks, idea}`: a new private playlist |
@@ -523,6 +524,15 @@ minus skipped songs and those saved since, to one private playlist, Discover
 · Fresh, made the first time. It works like an automation: what the playlist
 holds is read live and never added twice, it only ever appends, and a song
 removed from it in Spotify stays removed.
+
+Sortify goes through the same batch as its "Fresh this week" feed
+(`source=discover`): the batch's songs not skipped, liked or in the library
+yet, each with how many of the top playlists carry it. Its heart saves the
+song to Liked Songs and its skip turns it down, both kept in
+`discover_fresh_offers`; adding it to a playlist works as in any feed. Since
+those songs mostly come from strangers' playlists, freezing a batch also
+fetches the ones the catalog lacks (one `/tracks` request per 50), so the
+cards have artwork and the playlist writes have a recording.
 
 Search and other people's playlist items are among the endpoints Spotify
 announced in Feb 2026 it would remove from Development Mode apps, then

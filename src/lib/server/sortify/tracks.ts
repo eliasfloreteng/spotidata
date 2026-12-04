@@ -34,13 +34,25 @@ export interface SortifyTrack {
 	genres?: string[];
 	/** Owned playlists holding this recording, under any Spotify id. */
 	in: string[];
+	/** In the `discover` feed only: why it was offered (`discover/fresh.ts`). */
+	discover?: {
+		/** How many of the top discovered playlists carry it. */
+		carriers: number;
+		/** Their names, best match first. */
+		playlists: string[];
+	};
 }
 
-export type FeedSource = { kind: 'unsorted' } | { kind: 'liked' } | { kind: 'playlist'; id: string };
+export type FeedSource =
+	| { kind: 'unsorted' }
+	| { kind: 'liked' }
+	| { kind: 'discover' }
+	| { kind: 'playlist'; id: string };
 
 export function parseSource(raw: string | null): FeedSource | null {
 	if (!raw || raw === 'unsorted') return { kind: 'unsorted' };
 	if (raw === 'liked') return { kind: 'liked' };
+	if (raw === 'discover') return { kind: 'discover' };
 	const m = raw.match(/^playlist:([A-Za-z0-9]+)$/);
 	return m?.[1] ? { kind: 'playlist', id: m[1] } : null;
 }
@@ -59,9 +71,10 @@ const MEMBERSHIP = sql`
 
 /**
  * One JSON object per row of `ordered(track_id, ord)`, in `ord` order. Built in
- * Postgres so ten thousand liked songs cross into JS as one string.
+ * Postgres so ten thousand liked songs cross into JS as one string. `discover`
+ * is an expression over `ordered o` for the field of that name.
  */
-function trackJsonArray(ordered: SQL): SQL {
+function trackJsonArray(ordered: SQL, discover: SQL = sql`null::json`): SQL {
 	return sql`
 		with ordered as (${ordered}), ${MEMBERSHIP}
 		select coalesce(json_agg(json_strip_nulls(json_build_object(
@@ -85,7 +98,8 @@ function trackJsonArray(ordered: SQL): SQL {
 		             group by ag.genre
 		             order by min(ta.position), ag.genre
 		             limit 6) g),
-		  'in', coalesce(m.playlist_ids, '{}')
+		  'in', coalesce(m.playlist_ids, '{}'),
+		  'discover', ${discover}
 		)) order by o.ord), '[]')::text as body
 		  from ordered o
 		  join spotify_tracks st on st.id = o.track_id
@@ -105,6 +119,8 @@ async function runJson(statement: SQL): Promise<string> {
  * - `unsorted` — liked songs whose recording is in no eligible playlist, newest
  *   first. Monthly mixes and the like do not count as sorted.
  * - `liked` — every liked song, newest first.
+ * - `discover` — the newest batch of fresh tracks (`discover/fresh.ts`), less
+ *   what was skipped, liked or is in the library by now, in the batch's order.
  * - `playlist:<id>` — any playlist in the mirror, in its own order, each track
  *   once.
  */
@@ -134,6 +150,25 @@ export async function feedJson(source: FeedSource): Promise<string> {
 					  from saved_tracks s
 					 where s.removed_at is null
 				`)
+			);
+		case 'discover':
+			return runJson(
+				trackJsonArray(
+					sql`
+						select o.track_id, o.position as ord, o.carriers, o.playlist_ids
+						  from discover_fresh_offers o
+						  join spotify_tracks st on st.id = o.track_id
+						 where o.week = (select max(week) from discover_fresh_batches)
+						   and o.skipped_at is null and o.liked_at is null
+						   and not exists (select 1 from library_canonical lc
+						                    where lc.canonical_track_id = st.canonical_track_id)
+					`,
+					sql`json_build_object(
+						'carriers', o.carriers,
+						'playlists', (select coalesce(json_agg(d.name order by p.n), '[]')
+						                from unnest(o.playlist_ids) with ordinality as p(id, n)
+						                join discovered_playlists d on d.id = p.id))`
+				)
 			);
 		case 'playlist':
 			return runJson(

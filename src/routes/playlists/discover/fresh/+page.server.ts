@@ -6,7 +6,7 @@ import {
 	freshNextUp,
 	freshStatus,
 	sendBatch,
-	skipSong,
+	skipSongs,
 	TOP_PLAYLISTS
 } from '$lib/server/discover/fresh.ts';
 import { getWorkerUtils } from '$lib/server/queue/runner.ts';
@@ -50,12 +50,12 @@ export const actions: Actions = {
 	skip: async ({ request }) => {
 		const id = trackId(await request.formData());
 		if (!id) return fail(400, { error: 'No such song.' });
-		await skipSong(id, true);
+		await skipSongs([id], true);
 	},
 	unskip: async ({ request }) => {
 		const id = trackId(await request.formData());
 		if (!id) return fail(400, { error: 'No such song.' });
-		await skipSong(id, false);
+		await skipSongs([id], false);
 	},
 	send: async ({ request }) => {
 		const week = String((await request.formData()).get('week') ?? '');
