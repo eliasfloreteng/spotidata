@@ -87,7 +87,9 @@ only albums held in full are eligible, so a half-fetched album can never be
 fused into a single that happens to match its subset.
 
 **The library** is liked songs ∪ tracks in playlists you own. Other playlists
-are ingested in full but excluded from library statistics.
+are ingested in full but excluded from library statistics, and so is the one
+playlist of yours that only holds songs being tried out, Discover · Fresh
+(below).
 
 **Listening is a separate fact from saving**, and the two disagree constantly:
 17% of this account's plays are of recordings it never saved, and 801 saved
@@ -523,7 +525,10 @@ Nothing reaches Spotify on its own. "Add to playlist" appends the batch,
 minus skipped songs and those saved since, to one private playlist, Discover
 · Fresh, made the first time. It works like an automation: what the playlist
 holds is read live and never added twice, it only ever appends, and a song
-removed from it in Spotify stays removed.
+removed from it in Spotify stays removed. Though it is yours, that playlist
+is not the library: its songs are being tried out, and counting them would
+make them look owned, here and in every statistic. Keeping one is liking it or
+adding it to a playlist of your own. Sortify leaves it out of sorting too.
 
 Sortify goes through the same batch as its "Fresh this week" feed
 (`source=discover`): the batch's songs not skipped, liked or in the library

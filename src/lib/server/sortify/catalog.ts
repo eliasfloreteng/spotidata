@@ -14,13 +14,15 @@ import { bumpVersion } from './version.ts';
  * left out by default — a monthly playlist is a record of what was on repeat
  * back then, a Spotify-made one is not the user's own sorting, and one nothing
  * was added to in two years is a snapshot rather than a playlist being filled —
- * and any playlist can be switched in or out, which is stored as an override.
+ * and so is the playlist the fresh tracks are sent to, which holds songs being
+ * tried out. Any playlist can be switched in or out, stored as an override.
  */
 
 export type Exclusion =
 	| { kind: 'monthly'; label: string }
 	| { kind: 'generated'; label: string }
-	| { kind: 'inactive'; label: string; since: string };
+	| { kind: 'inactive'; label: string; since: string }
+	| { kind: 'fresh'; label: string };
 
 export interface CatalogPlaylist {
 	id: string;
@@ -104,6 +106,7 @@ interface Row {
 	image: string | null;
 	last_added_at: string | null;
 	override: boolean | null;
+	fresh: boolean;
 }
 
 /** Every playlist in the account, most recently added to first. */
@@ -115,7 +118,8 @@ export async function listPlaylists(): Promise<CatalogPlaylist[]> {
 		       coalesce(p.total_tracks, 0)::int as total,
 		       ${thumb('playlist_images', 'playlist_id', 'p.id')} as image,
 		       ${iso('la.last_added')} as last_added_at,
-		       o.eligible as override
+		       o.eligible as override,
+		       exists (select 1 from discover_fresh_batches b where b.playlist_id = p.id) as fresh
 		  from playlists p
 		  left join spotify_users u on u.id = p.owner_id
 		  left join lateral (
@@ -130,7 +134,11 @@ export async function listPlaylists(): Promise<CatalogPlaylist[]> {
 }
 
 function toCatalog(r: Row): CatalogPlaylist {
-	const exclusion = r.owned ? exclusionOf(r.name, r.last_added_at) : undefined;
+	const exclusion = !r.owned
+		? undefined
+		: r.fresh
+			? ({ kind: 'fresh', label: 'Fresh tracks being tried out' } as const)
+			: exclusionOf(r.name, r.last_added_at);
 	const override = r.override ?? undefined;
 	return {
 		id: r.id,

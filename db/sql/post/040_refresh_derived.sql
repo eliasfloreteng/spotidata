@@ -1,7 +1,9 @@
 -- Rebuilds library_tracks and library_canonical.
 --
 -- "Library" = liked songs ∪ tracks in playlists the user owns. Playlists the
--- user merely follows are ingested for completeness but excluded here.
+-- user merely follows are ingested for completeness but excluded here, and so
+-- is the playlist the fresh tracks are sent to (discover_fresh_batches): songs
+-- there are only being tried out.
 
 CREATE OR REPLACE FUNCTION spotidata.refresh_library()
 RETURNS TABLE (tracks bigint, canonical bigint) LANGUAGE plpgsql AS $$
@@ -23,6 +25,7 @@ BEGIN
     JOIN playlists p ON p.id = pt.playlist_id
     WHERE p.is_owned
       AND p.removed_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM discover_fresh_batches b WHERE b.playlist_id = p.id)
       AND pt.track_id IS NOT NULL
       AND NOT pt.is_local
     GROUP BY pt.track_id

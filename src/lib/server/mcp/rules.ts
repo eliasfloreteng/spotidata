@@ -16,7 +16,8 @@ export const KEY_RULES = `Rules that decide whether an answer is right:
 - A track is an ISRC. Count and group recordings via canonical_tracks / the
   canonical_track_id columns, NEVER raw spotify_tracks rows (~19% duplicates).
 - "The library" is library_canonical: liked songs plus tracks in playlists the
-  user owns. Playlists merely followed are stored but are not the library.
+  user owns. Playlists merely followed are stored but are not the library, nor
+  is the fresh-tracks playlist (\`discover_fresh_batches.playlist_id\`).
 - Exclude compilations from album statistics
   (albums.album_type is distinct from 'compilation'); a NULL type means
   un-hydrated, not compilation.
@@ -86,7 +87,8 @@ Start there for anything phrased as "my music". One row per recording in the
 library, precomputed: \`first_added_at\`, \`liked\`, \`duration_ms\`,
 \`primary_artist_id\`, \`primary_album_id\`, \`copy_count_in_library\`.
 
-The library is defined as **liked songs ∪ tracks in playlists the user owns**.
+The library is defined as **liked songs ∪ tracks in playlists the user owns**,
+except the playlist fresh tracks are sent to to be tried out (§12).
 Playlists the user merely follows are ingested in full and are *not* part of it
 — join \`playlists.is_owned\` when that distinction matters. \`spotify_tracks\`
 holds the whole ingested catalog (~70k rows, most of it other people's
