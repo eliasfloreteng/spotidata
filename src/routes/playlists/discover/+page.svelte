@@ -111,6 +111,7 @@
 				{v.label}
 			</a>
 		{/each}
+		<a href="/playlists/discover/fresh">Fresh tracks</a>
 	</div>
 	<div class="seg" role="group" aria-label="Curator">
 		{#each SOURCES as v (v.key)}

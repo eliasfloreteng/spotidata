@@ -1,5 +1,6 @@
 import type { AddJobsJobSpec, JobHelpers, Task } from 'graphile-worker';
 import { findCandidates, readPlaylist } from '../../discover/discover.ts';
+import { refreshFresh } from '../../discover/fresh.ts';
 import { scoreAll } from '../../discover/score.ts';
 import { SpotifyAuthExpired, SpotifyRateLimited } from '../../spotify/errors.ts';
 import { WebPlayerError } from '../../spotify/web-player.ts';
@@ -13,7 +14,8 @@ import { PRIORITY_DISCOVER, SPOTIFY_FLAG } from '../constants.ts';
  * a read (`findCandidates`). Those run one at a time in a queue of their own, behind
  * the sync and the song radios, each a page or few of the playlist's items.
  * `discover:score` rescores all of them after a sync, since the library they
- * are scored against just changed.
+ * are scored against just changed. Every scoring then rebuilds the fresh
+ * tracks and freezes the week's batch if it is due (`discover/fresh.ts`).
  */
 
 const QUEUE = 'discover';
@@ -43,6 +45,7 @@ export const discoverRun: Task = async (_payload, helpers) => {
 			await helpers.addJobs(specs, true);
 		}
 		await scoreAll();
+		await refreshFresh();
 		helpers.logger.info(`[discover] queued ${outcome.due.length} playlist(s) to read`);
 	} catch (err) {
 		if (err instanceof SpotifyRateLimited) {
@@ -85,4 +88,5 @@ export const discoverPlaylist: Task = async (payload, helpers) => {
 
 export const discoverScore: Task = async () => {
 	await scoreAll();
+	await refreshFresh();
 };

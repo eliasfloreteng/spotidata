@@ -499,6 +499,31 @@ reaches `playlists` with the next sync.
 The tables are separate from `playlists` on purpose: ingesting a stranger's
 playlist there would make it look followed everywhere.
 
+**`/playlists/discover/fresh` gathers the songs those playlists agree on.**
+Following a whole playlist brings its filler too. This page takes the songs
+you don't have yet from the 25 best-matching playlists and ranks them, fifty
+a week. The playlists are ranked as on the page, but against the library songs
+first added in the last 24 months, rolling. Matched against everything ever
+saved, the songs several playlists agree on are the big hits the library left
+out on purpose; matched against the recent library, they are the scene it is
+in now. A song's weight is the sum of the scores of the top playlists that
+carry it, so a song five good playlists share beats one a single playlist has.
+
+`discover/fresh.ts` rebuilds that ranking (`discover_fresh_tracks`, derived)
+after every scoring. The first scoring of a week freezes the top fifty songs
+never offered before into that week's batch (`discover_fresh_batches`,
+`discover_fresh_offers`), so the list holds still while the ranking moves
+under it. A song is offered once, matched by its Spotify id or its ISRC: one
+you skip, or one from a batch you never opened, doesn't come back. The page
+shows the batch (with which of the top playlists carry each song), earlier
+weeks, and where next week's batch starts.
+
+Nothing reaches Spotify on its own. "Add to playlist" appends the batch,
+minus skipped songs and those saved since, to one private playlist, Discover
+· Fresh, made the first time. It works like an automation: what the playlist
+holds is read live and never added twice, it only ever appends, and a song
+removed from it in Spotify stays removed.
+
 Search and other people's playlist items are among the endpoints Spotify
 announced in Feb 2026 it would remove from Development Mode apps, then
 postponed for existing apps, so `bun run probe` checks both. The GraphQL
@@ -759,7 +784,7 @@ src/lib/server/    db/ spotify/ ingest/ import/ queue/ stats/ entities/
 engine/            Deckhand's engine, a Cargo workspace: server/ (the binary,
                    its migrations/) and model/ (the manifest the apps read)
 src/lib/charts/    d3 computes, Svelte renders — no d3-selection
-src/routes/        overview, entity pages, /playlists/discover, /history/{log,import}, /dj, /downloads, /automations, /sync,
+src/routes/        overview, entity pages, /playlists/discover{,/fresh}, /history/{log,import}, /dj, /downloads, /automations, /sync,
                    /settings, /api
 scripts/           probe-api, apply-sql, check-migration, check-sql-conventions,
                    backup, restore-auth, spike-worker

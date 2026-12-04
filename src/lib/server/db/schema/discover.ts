@@ -1,4 +1,4 @@
-import { doublePrecision, index, integer, jsonb, primaryKey, smallint, text } from 'drizzle-orm/pg-core';
+import { date, doublePrecision, index, integer, jsonb, primaryKey, smallint, text } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { table, ts, tsNow } from './_shared.ts';
 
@@ -84,5 +84,82 @@ export const discoveredPlaylistTracks = table(
 		primaryKey({ columns: [t.playlistId, t.position] }),
 		index('discovered_playlist_tracks_track_ix').on(t.trackId),
 		index('discovered_playlist_tracks_isrc_ix').on(t.isrc).where(sql`${t.isrc} is not null`)
+	]
+);
+
+/**
+ * The songs the best-matching discovered playlists carry that the library
+ * doesn't (`discover/fresh.ts`), ranked: one row per recording.
+ *
+ * Derived: emptied and refilled after every scoring, against the library songs
+ * of the last 24 months, so it holds no user data. What the user did with a
+ * song is in `discover_fresh_offers`.
+ */
+export const discoverFreshTracks = table(
+	'discover_fresh_tracks',
+	{
+		/** The recording key (`RECORDING` in `discover/score.ts`). */
+		rec: text().primaryKey(),
+		rank: integer().notNull(),
+		/** The copy in the best-scoring playlist that carries it. */
+		trackId: text().notNull(),
+		isrc: text(),
+		title: text().notNull(),
+		artistIds: text().array().notNull().default(sql`'{}'::text[]`),
+		artistNames: text().array().notNull().default(sql`'{}'::text[]`),
+		/** How many of the top playlists carry it. */
+		carriers: smallint().notNull(),
+		/** The sum of those playlists' scores. */
+		weight: doublePrecision().notNull(),
+		/** Those playlists, best first. */
+		playlistIds: text().array().notNull().default(sql`'{}'::text[]`)
+	},
+	(t) => [index('discover_fresh_tracks_rank_ix').on(t.rank)]
+);
+
+/**
+ * A week's batch of fresh songs, frozen when the week's first scoring runs,
+ * and the playlist "Add to playlist" sent it to.
+ */
+export const discoverFreshBatches = table('discover_fresh_batches', {
+	/** The first day of the week, in the user's time zone. */
+	week: date().primaryKey(),
+	createdAt: tsNow(),
+	/** Null until it is sent. The next batch goes to the same playlist. */
+	playlistId: text(),
+	sentAt: ts()
+});
+
+/**
+ * Every song ever offered in a batch, and what became of it. A song is offered
+ * once: matched by its Spotify id or its ISRC, a song here never comes back.
+ *
+ * Keyed on the Spotify id with its own title and artists, like
+ * `discovered_playlist_tracks`: most of these songs are in no table of the
+ * archive's own, and a canonical id isn't stable across a refresh.
+ */
+export const discoverFreshOffers = table(
+	'discover_fresh_offers',
+	{
+		trackId: text().primaryKey(),
+		week: date()
+			.notNull()
+			.references(() => discoverFreshBatches.week, { onDelete: 'cascade' }),
+		/** Its place in the batch, from 1. */
+		position: smallint().notNull(),
+		isrc: text(),
+		title: text().notNull(),
+		artistIds: text().array().notNull().default(sql`'{}'::text[]`),
+		artistNames: text().array().notNull().default(sql`'{}'::text[]`),
+		carriers: smallint().notNull(),
+		playlistIds: text().array().notNull().default(sql`'{}'::text[]`),
+		/** Skipped on the page: never sent. */
+		skippedAt: ts(),
+		/** Appended to the batch's playlist. */
+		sentAt: ts()
+	},
+	(t) => [
+		index('discover_fresh_offers_week_ix').on(t.week, t.position),
+		index('discover_fresh_offers_isrc_ix').on(t.isrc).where(sql`${t.isrc} is not null`)
 	]
 );

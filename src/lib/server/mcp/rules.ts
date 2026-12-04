@@ -263,6 +263,16 @@ with \`matched >= 30\` for closeness alone). To recompute anything yourself,
 resolve a track to a recording through \`spotify_tracks.canonical_track_id\` by
 \`track_id\`, falling back to \`'isrc:' || isrc\`.
 
+\`discover_fresh_tracks\` is the songs, not in the library, that the 25
+best-matching discovered playlists carry, one row per recording (\`rec\`),
+ranked by \`rank\`: the playlists are matched against the library songs first
+added in the last 24 months, and a song's \`weight\` sums the scores of the
+\`carriers\` playlists (\`playlist_ids\`) that carry it. Rebuilt after every
+sync. \`discover_fresh_offers\` are the songs offered in weekly batches of 50
+(\`week\`, a row in \`discover_fresh_batches\`); \`skipped_at\` is a song the
+user turned down, \`sent_at\` one added to the batch's playlist
+(\`discover_fresh_batches.playlist_id\`).
+
 ## Conventions
 
 Ignore the operational tables (\`sync_*\`, \`rate_limiter\`, \`api_call_stats\`,
