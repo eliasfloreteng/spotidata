@@ -341,12 +341,15 @@ export async function freshStatus(): Promise<FreshStatus> {
 
 // ------------------------------------------------------------------ writing
 
-/** Turns songs down, or takes that back. A song already sent stays sent. */
+/**
+ * Turns songs down, or takes that back. One already sent stays in the playlist
+ * (only ever appended to) but leaves Sortify's feed.
+ */
 export async function skipSongs(trackIds: string[], skipped: boolean): Promise<void> {
 	await db.execute(sql`
 		update discover_fresh_offers
 		   set skipped_at = ${skipped ? sql`now()` : sql`null`}
-		 where track_id = ${anyOf(trackIds)} and sent_at is null
+		 where track_id = ${anyOf(trackIds)}
 	`);
 }
 
