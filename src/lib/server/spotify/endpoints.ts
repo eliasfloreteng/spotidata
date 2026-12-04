@@ -139,9 +139,10 @@ export const getArtistTopTracks = (id: string) =>
 export const PLAYLIST_ITEMS_PER_REQUEST = 100;
 
 /**
- * Creates a playlist. Spotify ignores `public: false` here and makes the
- * playlist public anyway, so a private one is set private again right after,
- * which it does honour.
+ * Creates a playlist. A private one is also set private with a second call:
+ * every playlist Spotify has returned since August 2026 says `public: true`,
+ * those created with `public: false` included, so whether the create alone
+ * honours it can't be read back, and the second call costs one request.
  */
 export async function createPlaylist(
 	userId: string,
@@ -151,7 +152,7 @@ export async function createPlaylist(
 		method: 'POST',
 		body
 	});
-	if (body.public === false && playlist.public !== false) {
+	if (body.public === false) {
 		await changePlaylistDetails(playlist.id, { public: false });
 		return { ...playlist, public: false };
 	}
