@@ -67,6 +67,19 @@ export interface RequestOptions {
  * Ordering matters: acquire a token BEFORE taking a semaphore slot, so a
  * throttled caller is not occupying one of the eight sockets while it waits.
  */
+/**
+ * A successful response's body. Commands answer with nothing, or lately with a
+ * bare id that isn't JSON (`PUT /me/player/pause`); neither is a result.
+ */
+function parseBody<T>(text: string): T {
+	if (!text) return null as T;
+	try {
+		return JSON.parse(text) as T;
+	} catch {
+		return null as T;
+	}
+}
+
 export async function spotifyFetch<T>(
 	path: string,
 	options: RequestOptions = {}
@@ -110,7 +123,7 @@ export async function spotifyFetch<T>(
 		if (res.ok) {
 			const text = await res.text();
 			recordCall('ok', text.length);
-			return text ? (JSON.parse(text) as T) : (null as T);
+			return parseBody<T>(text);
 		}
 
 		const body = await res.text();
