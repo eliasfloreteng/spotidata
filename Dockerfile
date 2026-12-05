@@ -24,7 +24,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM debian:trixie-slim AS engine
 # ffmpeg decrypts Amazon's encrypted MP4 downloads into FLAC.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /usr/share/deckhand
 COPY --from=engine-build /deckhand-server /usr/local/bin/deckhand-server
 # The model that hears how tracks sound (server/src/sound.rs): Essentia's
 # Discogs-EffNet, CC BY-NC-SA 4.0, with the metadata that names its styles.
