@@ -7,7 +7,9 @@
 
 # ------------------------------------------------------------------- engine
 
-FROM rust:1-bookworm AS engine-build
+# Trixie, not bookworm: ONNX Runtime's prebuilt library (sound.rs, through ort)
+# links against GCC 14's libstdc++, which bookworm's GCC 12 lacks.
+FROM rust:1-trixie AS engine-build
 WORKDIR /src
 COPY engine/ ./
 # The Pi has little memory to spare: two jobs, and caches between builds,
@@ -19,7 +21,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     CARGO_BUILD_JOBS=2 cargo build --release --locked -p deckhand-server \
     && cp target/release/deckhand-server /deckhand-server
 
-FROM debian:bookworm-slim AS engine
+FROM debian:trixie-slim AS engine
 # ffmpeg decrypts Amazon's encrypted MP4 downloads into FLAC.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg \
     && rm -rf /var/lib/apt/lists/*
