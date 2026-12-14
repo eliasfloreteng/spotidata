@@ -12,7 +12,7 @@
 //! is Essentia's `TensorflowInputMusiCNN`, rebuilt here to the same numbers:
 //! the model only knows spectrograms made exactly that way.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{anyhow, Context, Result};
@@ -49,19 +49,26 @@ pub struct Sound {
     pub styles: Vec<(String, f32)>,
 }
 
-/// The model, loaded once and shared by whoever listens.
+/// The model and what it needs to listen, shared by whoever listens. The
+/// model itself is loaded only while there is something to hear
+/// ([`Listener::load`], [`Listener::unload`]): with what its runs left behind
+/// it came to 900 MB that sat idle in swap between batches of new tracks.
 pub struct Listener {
-    session: Mutex<Session>,
+    model: PathBuf,
+    threads: usize,
+    session: Mutex<Option<Session>>,
     styles: Vec<String>,
     mel: Mel,
-    _environment: ort::environment::Environment,
+    /// ONNX Runtime allows one environment per process, ever: it is kept for
+    /// as long as the listener, and only the session comes and goes.
+    environment: ort::environment::Environment,
 }
 
 impl Listener {
-    /// Loads the model and its metadata (`<model>.onnx` and `<model>.json`
-    /// side by side, as Essentia publishes them). `threads` caps the threads
-    /// one inference may use.
-    pub fn load(model: &Path, threads: usize) -> Result<Self> {
+    /// Reads the model's metadata (`<model>.onnx` and `<model>.json` side by
+    /// side, as Essentia publishes them) and starts ONNX Runtime, without
+    /// loading the model yet. `threads` caps the threads one inference may use.
+    pub fn new(model: &Path, threads: usize) -> Result<Self> {
         let meta = model.with_extension("json");
         let meta: serde_json::Value = serde_json::from_slice(
             &std::fs::read(&meta).with_context(|| format!("reading {}", meta.display()))?,
@@ -73,19 +80,58 @@ impl Listener {
             .with_telemetry(false)
             .build()
             .map_err(|e| anyhow!("starting ONNX Runtime: {e}"))?;
-        let loading = |e: &dyn std::fmt::Display| anyhow!("loading {}: {e}", model.display());
-        let session = Session::builder(&environment)
-            .map_err(|e| loading(&e))?
-            .with_intra_threads(threads)
-            .map_err(|e| loading(&e))?
-            .commit_from_file(model)
-            .map_err(|e| loading(&e))?;
-        Ok(Self { session: Mutex::new(session), styles, mel: Mel::new(), _environment: environment })
+        Ok(Self {
+            model: model.to_path_buf(),
+            threads,
+            session: Mutex::new(None),
+            styles,
+            mel: Mel::new(),
+            environment,
+        })
     }
 
-    /// Listens to one file. The model runs once per excerpt: all the patches
-    /// at once peaked at 400 MB, of a container capped at 1 GB; one excerpt at
-    /// a time, 240 MB.
+    /// Loads the model, unless it is loaded already. True if it was loaded now.
+    pub fn load(&self) -> Result<bool> {
+        let mut session = self.session.lock().map_err(|_| anyhow!("the model's lock is poisoned"))?;
+        if session.is_some() {
+            return Ok(false);
+        }
+        let loading = |e: &dyn std::fmt::Display| anyhow!("loading {}: {e}", self.model.display());
+        *session = Some(
+            Session::builder(&self.environment)
+                .map_err(|e| loading(&e))?
+                .with_intra_threads(self.threads)
+                .map_err(|e| loading(&e))?
+                .commit_from_file(&self.model)
+                .map_err(|e| loading(&e))?,
+        );
+        Ok(true)
+    }
+
+    /// Lets go of the model and of the memory its runs left behind. True if
+    /// it was loaded.
+    pub fn unload(&self) -> bool {
+        let Ok(mut session) = self.session.lock() else {
+            return false;
+        };
+        let Some(session) = session.take() else {
+            return false;
+        };
+        drop(session);
+        // What the session and the decoding freed goes back to glibc's free
+        // lists, of the blocking threads' arenas, and stays there; trimming
+        // hands it back to the system.
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        // SAFETY: malloc_trim only walks the allocator's own free lists.
+        unsafe {
+            libc::malloc_trim(0);
+        }
+        true
+    }
+
+    /// Listens to one file, with the model [loaded](Self::load) first. The
+    /// model runs once per excerpt: all the patches at once peaked at 400 MB,
+    /// of a container capped at 1 GB; one excerpt at a time, 240 MB.
     pub fn listen(&self, path: &Path) -> Result<Sound> {
         let excerpts = excerpts(path)?;
         let mut embedding = vec![0.0f32; EMBEDDING];
@@ -107,6 +153,7 @@ impl Listener {
             }
             let input = Tensor::from_array(([here, PATCH, BANDS], patches)).map_err(|e| anyhow!("{e}"))?;
             let mut session = self.session.lock().map_err(|_| anyhow!("the model's lock is poisoned"))?;
+            let session = session.as_mut().ok_or_else(|| anyhow!("the model is not loaded"))?;
             let outputs = session.run(ort::inputs!["melspectrogram" => input]).map_err(|e| anyhow!("{e}"))?;
             for (name, sum) in [("embeddings", &mut embedding), ("activations", &mut activations)] {
                 let (_, values) = outputs[name].try_extract_tensor::<f32>().map_err(|e| anyhow!("{e}"))?;
@@ -383,7 +430,8 @@ mod real {
         let (Ok(model), Ok(file)) = (std::env::var("DECKHAND_SOUND_MODEL"), std::env::var("DECKHAND_SOUND_FILE")) else {
             return;
         };
-        let listener = super::Listener::load(model.as_ref(), 2).unwrap();
+        let listener = super::Listener::new(model.as_ref(), 2).unwrap();
+        assert!(listener.load().unwrap());
         let sound = listener.listen(file.as_ref()).unwrap();
         println!("styles {:?}", sound.styles);
         println!("embedding {:?}", &sound.embedding[..8]);

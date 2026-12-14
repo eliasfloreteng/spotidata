@@ -96,10 +96,9 @@ impl Server {
         worker::spawn(analysis_threads, music.clone(), store.clone(), blobs.clone());
         match sound_model.filter(|path| path.exists()) {
             Some(path) => {
-                let loaded = tokio::task::spawn_blocking(move || sound::Listener::load(&path, 1)).await?;
-                match loaded {
+                match sound::Listener::new(&path, 1) {
                     Ok(listener) => worker::spawn_listening(Arc::new(listener), music.clone(), store.clone()),
-                    Err(e) => warn!(error = %e, "could not load the sound model; not listening"),
+                    Err(e) => warn!(error = %e, "could not start the sound model; not listening"),
                 }
             }
             None => info!("no sound model; not listening"),

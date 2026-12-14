@@ -51,7 +51,8 @@ pub fn spawn(threads: usize, music: PathBuf, store: Store, blobs: Blobs) {
 
 /// Starts the listener: one file at a time, after the analysis, since what a
 /// track sounds like only feeds the sorter and nothing on the stick waits for
-/// it. A file it cannot hear is recorded as such and not tried again.
+/// it. A file it cannot hear is recorded as such and not tried again. The
+/// model is loaded when a file waits to be heard and let go of once none does.
 pub fn spawn_listening(listener: Arc<crate::sound::Listener>, music: PathBuf, store: Store) {
     tokio::spawn(async move {
         loop {
@@ -68,9 +69,30 @@ pub fn spawn_listening(listener: Arc<crate::sound::Listener>, music: PathBuf, st
                 }
             };
             let Some((name, hash)) = next else {
+                let ear = listener.clone();
+                if tokio::task::spawn_blocking(move || ear.unload()).await.unwrap_or(false) {
+                    info!("nothing left to hear: sound model unloaded");
+                }
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 continue;
             };
+            let ear = listener.clone();
+            match tokio::task::spawn_blocking(move || ear.load()).await {
+                Ok(Ok(true)) => info!("sound model loaded"),
+                Ok(Ok(false)) => {}
+                // Not the file's fault: it stays unheard, and the model is
+                // tried again later.
+                Ok(Err(e)) => {
+                    warn!(error = %e, "could not load the sound model");
+                    tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+                    continue;
+                }
+                Err(e) => {
+                    warn!(error = %e, "loading the sound model panicked");
+                    tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+                    continue;
+                }
+            }
             let (path, ear) = (music.join(&name), listener.clone());
             let started = Instant::now();
             let heard = tokio::task::spawn_blocking(move || ear.listen(&path)).await;

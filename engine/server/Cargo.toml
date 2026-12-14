@@ -59,6 +59,8 @@ jsonwebtoken = { version = "12.0.0", features = ["aws_lc_rs"] }
 rubato = "5"
 realfft = "3"
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls"] }
+# malloc_trim: what the sound model leaves behind goes back to the system.
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

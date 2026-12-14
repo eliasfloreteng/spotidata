@@ -608,6 +608,7 @@ dependencies = [
  "futures-util",
  "image",
  "jsonwebtoken",
+ "libc",
  "lofty 0.25.5",
  "md-5",
  "ort",
