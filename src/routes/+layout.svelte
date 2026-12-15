@@ -10,6 +10,7 @@
 		{ href: '/', label: 'Overview' },
 		{ href: '/library', label: 'Library' },
 		{ href: '/dj', label: 'DJ' },
+		{ href: '/quiz', label: 'Quiz' },
 		{ href: '/artists', label: 'Artists' },
 		{ href: '/albums', label: 'Albums' },
 		{ href: '/playlists', label: 'Playlists' },
@@ -36,6 +37,7 @@
 	const MORE: { href: string; label: string; icon: IconName; note: string }[] = [
 		{ href: '/albums', label: 'Albums', icon: 'albums', note: 'Every album in the library' },
 		{ href: '/dj', label: 'DJ', icon: 'dj', note: 'Build a set by key and tempo' },
+		{ href: '/quiz', label: 'Cover quiz', icon: 'quiz', note: 'Which cover is your song on?' },
 		{ href: '/automations', label: 'Automations', icon: 'automations', note: 'Playlists that collect from others' },
 		{ href: '/history/log', label: 'Play log', icon: 'log', note: 'Every play, newest first' },
 		{ href: '/history/import', label: 'Listening history', icon: 'import', note: 'Import Spotify’s streaming archive' },

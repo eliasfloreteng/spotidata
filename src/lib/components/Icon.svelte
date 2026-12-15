@@ -20,6 +20,7 @@
 		filter: 'M22 3H2l8 9.46V19l4 2v-8.54L22 3z',
 		sort: 'M3 6h18M6 12h12M10 18h4',
 		close: 'M18 6 6 18M6 6l12 12',
+		quiz: 'M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z',
 		chevron: 'm9 18 6-6-6-6'
 	} as const;
 	export type IconName = keyof typeof PATHS;
