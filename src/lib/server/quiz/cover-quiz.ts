@@ -13,7 +13,8 @@ import { query } from '../db/index.ts';
  *
  * Decoys come in tiers: other albums of yours by the same artist, then the
  * artist's other albums in the catalog, then albums of yours released near the
- * same year. None may hold the song (under any ISRC), be an edition of an
+ * same year. None may hold the song (under any ISRC, or any version of it:
+ * a remix's decoys leave out the original's album), be an edition of an
  * album that does, share the answer's image, or be an edition of an album
  * already on the board (titles compared up to the first bracket or dash).
  */
@@ -113,6 +114,21 @@ export async function quizRound(trackId?: string): Promise<QuizRound | null> {
 		    join album_artists aa on aa.artist_id = p.primary_artist_id
 		    join albums al on al.id = aa.album_id
 		   where ${sqlTitleKey('al.name')} = ${sqlSongKey('p.title')}
+		  union
+		  -- The artist's albums as Spotify lists them. One track id can sit on
+		  -- several albums ("DARE" on Demon Days and on a feel-good compilation),
+		  -- while spotify_tracks keeps one album per id, so the album the song
+		  -- belongs to can be missing exactly that track.
+		  select al.id, al.name, al.album_type, al.album_group_id, al.release_date_start, true
+		    from pick p
+		    join album_artists aa on aa.artist_id = p.primary_artist_id
+		    join albums al on al.id = aa.album_id
+		    join ingest_raw r on r.entity_type = 'album' and r.entity_id = al.id
+		   where exists (
+		           select 1 from jsonb_array_elements(r.payload -> 'tracks' -> 'items') t
+		            where exists (select 1 from spotify_tracks st
+		                           where st.id = t ->> 'id' and st.canonical_track_id = p.canonical_track_id)
+		               or ${sqlSongKey("t ->> 'name'")} = ${sqlSongKey('p.title')})
 		), answer as (
 		  -- The song's home: the artist's own album before their single, a
 		  -- compilation (theirs, then anyone's) last, the earliest edition.
@@ -124,6 +140,20 @@ export async function quizRound(trackId?: string): Promise<QuizRound | null> {
 		                               when 'compilation' then 3 else 2 end,
 		            sa.release_date_start nulls last
 		   limit 1
+		), kin as (
+		  -- The artist's records holding any version of the song: for a remix,
+		  -- the original's album. Not the answer, but a decoy that would read as
+		  -- one.
+		  select al.id
+		    from pick p
+		    join album_artists aa on aa.artist_id = p.primary_artist_id
+		    join albums al on al.id = aa.album_id
+		    left join ingest_raw r on r.entity_type = 'album' and r.entity_id = al.id
+		   where length(${sqlTitleKey('p.title')}) >= 3
+		     and (exists (select 1 from spotify_tracks st
+		                   where st.album_id = al.id and ${sqlTitleKey('st.name')} = ${sqlTitleKey('p.title')})
+		          or exists (select 1 from jsonb_array_elements(r.payload -> 'tracks' -> 'items') t
+		                      where ${sqlTitleKey("t ->> 'name'")} = ${sqlTitleKey('p.title')}))
 		), lib as (
 		  select distinct primary_album_id as album_id from library_canonical
 		), cands as (
@@ -137,6 +167,7 @@ export async function quizRound(trackId?: string): Promise<QuizRound | null> {
 		     and al.album_type is distinct from 'compilation'
 		     and not exists (select 1 from song_albums sa
 		                      where sa.id = al.id or sa.album_group_id = al.album_group_id)
+		     and al.id not in (select id from kin)
 		), ordered as (
 		  -- Same-artist tiers shuffled; the library fill ranked by distance in years.
 		  select c.*, ${medium('c.id')} as url
