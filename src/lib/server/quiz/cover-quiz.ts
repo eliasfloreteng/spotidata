@@ -6,14 +6,16 @@ import { query } from '../db/index.ts';
  *
  * The song is drawn from the library's recordings with at least
  * `MIN_PLAYS` completed plays, weighted by how often you have played them
- * (Efraimidis–Spirakis: `-ln(u) / weight`, smallest wins). Its answer is the
- * recording's primary album, the one every other page shows it on.
+ * (Efraimidis–Spirakis: `-ln(u) / weight`, smallest wins). Its answer is
+ * the song's home: the artist's own album, else their single, a compilation
+ * last. Not the recording's primary album, which for a re-release played off
+ * a party compilation is that compilation.
  *
  * Decoys come in tiers: other albums of yours by the same artist, then the
  * artist's other albums in the catalog, then albums of yours released near the
- * same year. None may hold the song itself (a single and its album would both
- * be right), share the answer's album group or image, or be an edition of an
- * album already on the board (titles compared up to the first bracket or dash).
+ * same year. None may hold the song (under any ISRC), be an edition of an
+ * album that does, share the answer's image, or be an edition of an album
+ * already on the board (titles compared up to the first bracket or dash).
  */
 
 const MIN_PLAYS = 5;
@@ -50,30 +52,78 @@ const titleKey = (s: string) => s.replace(new RegExp(TITLE_TAIL), '').trim().toL
 const sqlTitleKey = (expr: string) =>
 	sql`lower(btrim(regexp_replace(${sql.raw(expr)}, ${TITLE_TAIL}, '')))`;
 
+/**
+ * A song title without what a re-release adds to it: "Superstition - Single
+ * Version", "Karma Chameleon - 2002 Remaster" and "Umbrella (with Marnik)" are
+ * the song; "Holdin' On - Skrillex & Nero Remix" is another record with
+ * another cover, so a remix, mix or rework keeps its tail.
+ */
+const SONG_NOISE = 'remaster|feat\\.|ft\\.|with |mono|stereo|single version|album version|radio edit|explicit';
+const SONG_TAIL = String.raw`\s*[([][^)\]]*(${SONG_NOISE})[^)\]]*[)\]]|\s+[-–—]\s+[^-–—]*(${SONG_NOISE})[^-–—]*$`;
+const sqlSongKey = (expr: string) =>
+	sql`lower(btrim(regexp_replace(${sql.raw(expr)}, ${SONG_TAIL}, '', 'gi')))`;
+
 interface Row {
 	track_id: string;
 	title: string;
 	artist: string;
 	plays: number;
-	answer: { id: string; name: string; group: string | null; year: number | null; url: string };
+	answer: { id: string; name: string; year: number | null; url: string };
+	/** Every album the song is on, under any edition's name. */
+	song_albums: string[];
 	candidates: { id: string; name: string; year: number | null; url: string; tier: number }[] | null;
 }
 
-export async function quizRound(): Promise<QuizRound | null> {
+/** A random round, or one about `trackId` (a canonical id) when given. */
+export async function quizRound(trackId?: string): Promise<QuizRound | null> {
 	const [row] = await query<Row>(sql`
 		with pick as (
-		  select lc.canonical_track_id, ct.title, lc.primary_artist_id, lc.primary_album_id,
-		         s.completed_plays
+		  select lc.canonical_track_id, ct.title, lc.primary_artist_id, s.completed_plays
 		    from library_canonical lc
 		    join canonical_play_stats s on s.canonical_track_id = lc.canonical_track_id
 		    join canonical_tracks ct on ct.id = lc.canonical_track_id
 		   where s.completed_plays >= ${MIN_PLAYS}
-		     and exists (select 1 from album_images i where i.album_id = lc.primary_album_id)
+		     and (${trackId ?? null}::text is null or lc.canonical_track_id = ${trackId ?? null})
 		   order by -ln(1 - random()) / s.completed_plays
 		   limit 1
+		), song_albums as (
+		  -- Every album the song is on: this recording, or a track of the
+		  -- artist's under the same title (a remaster or re-release has its own
+		  -- ISRC, and is still the same song on the same record).
+		  select al.id, al.name, al.album_type, al.album_group_id, al.release_date_start,
+		         exists (select 1 from album_artists aa
+		                  where aa.album_id = al.id and aa.artist_id = p.primary_artist_id) as own
+		    from pick p
+		    join spotify_tracks st on st.canonical_track_id = p.canonical_track_id
+		    join albums al on al.id = st.album_id
+		  union
+		  select al.id, al.name, al.album_type, al.album_group_id, al.release_date_start,
+		         exists (select 1 from album_artists aa
+		                  where aa.album_id = al.id and aa.artist_id = p.primary_artist_id)
+		    from pick p
+		    join track_artists ta on ta.artist_id = p.primary_artist_id
+		    join spotify_tracks st on st.id = ta.track_id
+		    join albums al on al.id = st.album_id
+		   where ${sqlSongKey('st.name')} = ${sqlSongKey('p.title')}
+		  union
+		  -- The artist's record named after the song is its home even while
+		  -- its tracks aren't stored ("The Final Countdown (Expanded Edition)").
+		  select al.id, al.name, al.album_type, al.album_group_id, al.release_date_start, true
+		    from pick p
+		    join album_artists aa on aa.artist_id = p.primary_artist_id
+		    join albums al on al.id = aa.album_id
+		   where ${sqlTitleKey('al.name')} = ${sqlSongKey('p.title')}
 		), answer as (
-		  select al.id, al.name, al.album_group_id, al.release_date_start, ${medium('al.id')} as url
-		    from albums al join pick p on al.id = p.primary_album_id
+		  -- The song's home: the artist's own album before their single, a
+		  -- compilation (theirs, then anyone's) last, the earliest edition.
+		  select sa.*, ${medium('sa.id')} as url
+		    from song_albums sa
+		   where exists (select 1 from album_images i where i.album_id = sa.id)
+		   order by sa.own desc,
+		            case sa.album_type when 'album' then 0 when 'single' then 1
+		                               when 'compilation' then 3 else 2 end,
+		            sa.release_date_start nulls last
+		   limit 1
 		), lib as (
 		  select distinct primary_album_id as album_id from library_canonical
 		), cands as (
@@ -85,14 +135,8 @@ export async function quizRound(): Promise<QuizRound | null> {
 		    left join lib on lib.album_id = al.id
 		   where (aa.artist_id is not null or lib.album_id is not null)
 		     and al.album_type is distinct from 'compilation'
-		     and al.id <> p.primary_album_id
-		     and al.album_group_id is distinct from (select album_group_id from answer)
-		     -- Nor any album with the song on it, under this ISRC or another
-		     -- (a remaster on the album proper is still the right answer).
-		     and not exists (select 1 from spotify_tracks st
-		                      where st.album_id = al.id
-		                        and (st.canonical_track_id = p.canonical_track_id
-		                             or ${sqlTitleKey('st.name')} = ${sqlTitleKey('p.title')}))
+		     and not exists (select 1 from song_albums sa
+		                      where sa.id = al.id or sa.album_group_id = al.album_group_id)
 		), ordered as (
 		  -- Same-artist tiers shuffled; the library fill ranked by distance in years.
 		  select c.*, ${medium('c.id')} as url
@@ -106,8 +150,9 @@ export async function quizRound(): Promise<QuizRound | null> {
 		)
 		select p.canonical_track_id as track_id, p.title, ar.name as artist,
 		       p.completed_plays as plays,
-		       json_build_object('id', a.id, 'name', a.name, 'group', a.album_group_id,
+		       json_build_object('id', a.id, 'name', a.name,
 		                         'year', extract(year from a.release_date_start)::int, 'url', a.url) as answer,
+		       (select json_agg(sa.name) from song_albums sa) as song_albums,
 		       (select json_agg(json_build_object('id', o.id, 'name', o.name,
 		                                          'year', extract(year from o.release_date_start)::int,
 		                                          'url', o.url, 'tier', o.tier))
@@ -127,12 +172,17 @@ export async function quizRound(): Promise<QuizRound | null> {
 
 	const covers = [toCover(row.answer)];
 	const urls = new Set([row.answer.url]);
-	// A decoy named like the song itself reads as the answer.
-	const titles = new Set([titleKey(row.answer.name), titleKey(row.title)]);
+	// No edition of an album the song is on, even one whose tracks aren't
+	// stored yet; and no decoy named like the song, which reads as the answer.
+	const titles = new Set([...row.song_albums, row.title].map(titleKey));
+	// Nor a record that opens with the song's name ("MWAKI: REFRESHED" for
+	// "Mwaki"): a remix package or tie-in that would read as the answer too.
+	const song = titleKey(row.title);
+	const namedForSong = (key: string) => song.length >= 3 && key.startsWith(song);
 	for (const c of row.candidates ?? []) {
 		if (covers.length === 4) break;
 		const key = titleKey(c.name);
-		if (urls.has(c.url) || titles.has(key)) continue;
+		if (urls.has(c.url) || titles.has(key) || namedForSong(key)) continue;
 		urls.add(c.url);
 		titles.add(key);
 		covers.push(toCover(c));
