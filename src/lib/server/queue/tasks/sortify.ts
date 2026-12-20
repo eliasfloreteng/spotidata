@@ -1,4 +1,5 @@
 import type { Task } from 'graphile-worker';
+import { WATCH_EVERY_MS, watchOnce } from '../../sortify/activity.ts';
 import { remind } from '../../sortify/inbox.ts';
 
 /**
@@ -13,4 +14,20 @@ export const sortifyRemind: Task = async (_payload, helpers) => {
 			? `[sortify] reminded ${result.delivered} phone(s) of ${result.songs} new song(s), ${result.picked} with picks`
 			: `[sortify] no reminder: ${result.reason}`
 	);
+};
+
+const RADIO_WATCH_KEY = 'sortify:radio-watch';
+
+/**
+ * Keeps the radio's Live Activity current (`sortify/activity.ts`): one look at
+ * Spotify, then the next look queued a few seconds out, for as long as the
+ * phone holds an activity.
+ */
+export const sortifyRadioWatch: Task = async (_payload, helpers) => {
+	if (!(await watchOnce())) return;
+	await helpers.addJob('sortify:radio-watch', {}, {
+		jobKey: RADIO_WATCH_KEY,
+		jobKeyMode: 'replace',
+		runAt: new Date(Date.now() + WATCH_EVERY_MS)
+	});
 };

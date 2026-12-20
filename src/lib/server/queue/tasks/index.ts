@@ -41,7 +41,7 @@ import { ondemandEntity } from './ondemand.ts';
 import { discoverPlaylist, discoverRun, discoverScore } from './discover.ts';
 import { runAllAutomations, runAutomationTask } from './automations.ts';
 import { seedRadios, syncRadio } from './radios.ts';
-import { sortifyRemind } from './sortify.ts';
+import { sortifyRadioWatch, sortifyRemind } from './sortify.ts';
 
 /**
  * Album-track overflow is seeded implicitly: `sync:albums-batch` enqueues a
@@ -134,6 +134,8 @@ export const taskList: TaskList = {
 
 	// Sortify's weekly reminder of newly liked songs to sort.
 	'sortify:remind': sortifyRemind,
+	// The radio's Live Activity, kept current while the phone holds one.
+	'sortify:radio-watch': sortifyRadioWatch,
 
 	// Other people's playlists that share a lot with the library (`discover/`).
 	'discover:run': discoverRun,

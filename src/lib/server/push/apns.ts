@@ -16,7 +16,8 @@ export interface ApnsMessage {
 	/** The app's bundle id. */
 	topic: string;
 	payload: Record<string, unknown>;
-	pushType?: 'alert' | 'background';
+	/** `liveactivity` updates or ends a Live Activity; its topic is the bundle id plus `.push-type.liveactivity`. */
+	pushType?: 'alert' | 'background' | 'liveactivity';
 	/** 10 delivers at once, 5 when the phone is next convenient. */
 	priority?: 5 | 10;
 	/** Replaces a notification with the same id still on the phone. */

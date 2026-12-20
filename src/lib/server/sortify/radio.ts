@@ -141,7 +141,7 @@ export async function radioState(): Promise<RadioJson> {
 }
 
 /** Radio items for the tracks of a written queue, in its order. */
-async function describe(trackIds: string[]): Promise<RadioItem[]> {
+export async function describe(trackIds: string[]): Promise<RadioItem[]> {
 	const [ctx, tracks, offers, cards] = await Promise.all([
 		context(1),
 		tracksByIds(trackIds),
