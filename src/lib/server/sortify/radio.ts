@@ -128,12 +128,14 @@ async function buildQueue(): Promise<RadioItem[]> {
 
 /**
  * The queue as written to the playlist, each song as it stands now: what was
- * decided since it was written is `done`, so the app can skip past it.
+ * decided since it was written is `done`, so the app can skip past it. Before
+ * the radio has ever started (`started_at` null), the queue it would write.
  */
 export async function radioState(): Promise<RadioJson> {
 	const row = await readRow();
 	if (!row?.playlist_id || row.track_ids.length === 0) {
-		return { playlist_id: row?.playlist_id ?? null, started_at: row?.started_at ?? null, items: [] };
+		// Never started: what starting would play, so the app can show it. Nothing is written.
+		return { playlist_id: row?.playlist_id ?? null, started_at: null, items: await buildQueue() };
 	}
 	return { playlist_id: row.playlist_id, started_at: row.started_at, items: await describe(row.track_ids) };
 }
