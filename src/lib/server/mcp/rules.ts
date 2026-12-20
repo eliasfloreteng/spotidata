@@ -17,7 +17,8 @@ export const KEY_RULES = `Rules that decide whether an answer is right:
   canonical_track_id columns, NEVER raw spotify_tracks rows (~19% duplicates).
 - "The library" is library_canonical: liked songs plus tracks in playlists the
   user owns. Playlists merely followed are stored but are not the library, nor
-  is the fresh-tracks playlist (\`discover_fresh_batches.playlist_id\`).
+  is the fresh-tracks playlist (\`discover_fresh_batches.playlist_id\`) or
+  Sortify's radio queue (\`sortify_radio.playlist_id\`).
 - Exclude compilations from album statistics
   (albums.album_type is distinct from 'compilation'); a NULL type means
   un-hydrated, not compilation.
@@ -273,7 +274,9 @@ added in the last 24 months, and a song's \`weight\` sums the scores of the
 sync. \`discover_fresh_offers\` are the songs offered in weekly batches of 50
 (\`week\`, a row in \`discover_fresh_batches\`); \`skipped_at\` is a song the
 user turned down, \`sent_at\` one added to the batch's playlist
-(\`discover_fresh_batches.playlist_id\`).
+(\`discover_fresh_batches.playlist_id\`). \`sortify_radio\` (one row) is the
+private playlist Sortify's radio plays through, rewritten with each start:
+not library, and its \`track_ids\` say nothing about taste.
 
 ## Conventions
 

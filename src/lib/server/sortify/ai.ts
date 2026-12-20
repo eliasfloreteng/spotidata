@@ -255,7 +255,7 @@ export async function cardSuggestions(trackIds: string[]): Promise<Record<string
 	return Object.fromEntries(ids.filter((id) => done.has(id)).map((id) => [id, done.get(id)!]));
 }
 
-async function readCards(ids: string[]): Promise<Map<string, CardSuggestion>> {
+export async function readCards(ids: string[]): Promise<Map<string, CardSuggestion>> {
 	const rows = await query<{ track_id: string; playlist_ids: string[]; ideas: string[] }>(sql`
 		select track_id, playlist_ids, ideas from sortify_card_suggestions where track_id = any(${textArray(ids)})
 	`);

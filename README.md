@@ -295,8 +295,9 @@ claude mcp add --transport http spotidata http://127.0.0.1:5173/api/mcp
 ```
 
 **`/api/sortify` is [Sortify](https://github.com/eliasfloreteng/sortify)'s
-backend**, the iOS app that sorts liked songs into playlists one full-screen
-card at a time. The app has no Spotify sign-in and no model key of its own: it
+backend**, the iOS app that files songs into playlists while you listen: a
+radio of this week's fresh tracks and the liked songs waiting for a playlist,
+with one best pick per song. The app has no Spotify sign-in and no model key of its own: it
 draws what these routes hand it and sends back what the user decided. Like
 everything here they are unauthenticated, because the host is tailnet-only.
 
@@ -315,7 +316,7 @@ everything here they are unauthenticated, because the host is tailnet-only.
 | `GET`/`PUT /api/sortify/settings` | The three OpenRouter models |
 | `GET /api/sortify/sort?min_plays=&limit=` | The sort queue: songs played at least `min_plays` times, not yet reviewed, best first, each with suggestions and what to tick |
 | `POST /api/sortify/sort/judge` | `{songs}`: ask the model about these songs, answer with them updated |
-| `POST /api/sortify/sort/apply` | `{rows: [{song, playlists}]}`: add, turn down the unticked suggestions, mark reviewed |
+| `POST /api/sortify/sort/apply` | `{rows: [{song, playlists}], dismiss_rest?}`: add, turn down the unticked suggestions (unless `dismiss_rest: false`), mark reviewed |
 | `DELETE /api/sortify/sort/reviewed`, `…/sort/verdicts` | Bring the reviewed songs back / forget the model's verdicts |
 | `GET /api/sortify/sort/playlists[/{id}]` | Every eligible playlist with how many songs wait for it / the best candidates for one |
 | `POST /api/sortify/sort/playlists/{id}/judge`, `…/dismissals` | The model judges thirty candidates for one playlist / `{song}` "not here" |
@@ -325,12 +326,23 @@ everything here they are unauthenticated, because the host is tailnet-only.
 | `POST /api/sortify/inbox/remind` | `{everything?}`: send the weekly reminder now (below) |
 | `POST /api/sortify/devices`, `DELETE …/devices/{token}` | `{token, environment}`: a phone that wants the reminder / no longer does |
 | `GET /api/sortify/player[/devices]` | Spotify Connect: what is playing, and where it could |
-| `PUT /api/sortify/player/play\|pause\|resume\|seek` | `{track, position_ms, device}` |
+| `PUT /api/sortify/player/play\|pause\|resume\|seek\|next\|previous` | `{track, position_ms, device, context?}`; `context: "radio"` plays the radio's queue from `track` |
+| `GET`/`POST /api/sortify/radio` | The radio's queue as written, each song with its suggestions and `done` / `{device, track?}`: rebuild it, write it to the radio playlist and play it (below) |
 | `GET /api/sortify/player/wake?redirect=` | The link that starts Spotify on the phone (below) |
 
 Errors are JSON with a stable `error` code: `reauthorize` (a scope is
 missing; `reauthorize_url` fixes it), `signed_out`, `rate_limited` (503 with
 `Retry-After`), `no_device`, `model`.
+
+**The radio** is what Sortify plays on the go. Spotify has to move from song
+to song by itself (the app is suspended in a pocket, and the iOS Spotify app
+won't play a bare list of tracks), so the queue is a private playlist,
+"Sortify · Radio", that `POST /radio` rewrites (only if it changed) and plays
+as a context: this week's fresh tracks, then the songs liked in the last 30
+days that sit in no eligible playlist, then the backlog (played at least
+twice, in no eligible playlist, ranked as the sort queue). `sortify_radio`
+holds its id and the queue as written; like the fresh-tracks playlist it is
+not library (`refresh_library`) and never a place to sort into.
 
 **The playlists Sortify sorts into** are the owned ones, less three kinds left
 out by default: monthly playlists ("Oktober", "Dreamy December - 2018") are a

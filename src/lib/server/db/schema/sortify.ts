@@ -170,3 +170,35 @@ export const sortifyDigests = table('sortify_digests', {
 	delivered: integer().notNull(),
 	createdAt: tsNow()
 });
+
+/**
+ * Sortify's radio: one private playlist in the account that holds the queue the
+ * phone is listening through (fresh tracks, then newly liked songs, then the
+ * backlog), rewritten each time the radio starts. Playing it as a context is
+ * what lets Spotify move on to the next song by itself while Sortify sits
+ * suspended in a pocket. Like the fresh-tracks playlist it is not library: the
+ * songs in it are only being listened through (`refresh_library`, the catalog).
+ *
+ * One row. `track_ids` is the queue as last written, in order. The activity
+ * token is the push token of the phone's Live Activity for the radio, which
+ * the radio watcher updates as Spotify moves through the queue.
+ */
+export const sortifyRadio = table(
+	'sortify_radio',
+	{
+		id: smallint().primaryKey().default(1),
+		playlistId: text(),
+		trackIds: text().array().notNull().default(sql`'{}'::text[]`),
+		startedAt: tsNow(),
+		activityToken: text(),
+		activityEnvironment: text().$type<'development' | 'production'>(),
+		updatedAt: tsNow()
+	},
+	(t) => [
+		check('sortify_radio_one_row', sql`${t.id} = 1`),
+		check(
+			'sortify_radio_environment',
+			sql`${t.activityEnvironment} is null or ${t.activityEnvironment} in ('development','production')`
+		)
+	]
+);

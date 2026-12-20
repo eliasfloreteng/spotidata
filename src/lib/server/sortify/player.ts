@@ -65,6 +65,8 @@ export interface PlayerState {
 	progress_ms: number | null;
 	track_id: string | null;
 	device_id: string | null;
+	/** What Spotify is playing through: an album, a playlist (the radio's, say), or nothing. */
+	context_uri: string | null;
 }
 
 /** Null when nothing is playing anywhere. */
@@ -75,13 +77,15 @@ export async function state(): Promise<PlayerState | null> {
 		progress_ms: number | null;
 		item: { id: string | null } | null;
 		device: { id: string | null } | null;
+		context: { uri: string | null } | null;
 	}>('/me/player');
 	if (!body) return null;
 	return {
 		is_playing: body.is_playing,
 		progress_ms: body.progress_ms,
 		track_id: body.item?.id ?? null,
-		device_id: body.device?.id ?? null
+		device_id: body.device?.id ?? null,
+		context_uri: body.context?.uri ?? null
 	};
 }
 
@@ -130,6 +134,35 @@ export async function play(trackId: string, positionMs: number, deviceId: string
 		albumUri ? { context_uri: albumUri, offset: { uri }, position_ms } : { uris: [uri], position_ms }
 	);
 }
+
+/**
+ * Plays a playlist (or album) from one of its tracks. Spotify then moves on
+ * through it by itself, which is what the radio needs: the app is suspended
+ * while the phone is in a pocket and can't start the next song.
+ */
+export async function playContext(contextUri: string, trackUri: string, deviceId: string | null): Promise<void> {
+	await command('/me/player/play', deviceId, { context_uri: contextUri, offset: { uri: trackUri }, position_ms: 0 });
+}
+
+/** Next and previous song in what Spotify is playing through. POSTs, unlike the other commands. */
+async function step(path: string, deviceId: string | null): Promise<void> {
+	await assertCanPlay();
+	try {
+		await spotifyFetch(path, {
+			method: 'POST',
+			query: deviceId ? { device_id: deviceId } : undefined,
+			retryServerErrors: false
+		});
+	} catch (err) {
+		if (err instanceof SpotifyNotFound) throw new NoDevice();
+		if (err instanceof SpotifyApiError && err.status === 502) return;
+		if (err instanceof SpotifyApiError && /no active device/i.test(err.body)) throw new NoDevice();
+		throw err;
+	}
+}
+
+export const next = (deviceId: string | null) => step('/me/player/next', deviceId);
+export const previous = (deviceId: string | null) => step('/me/player/previous', deviceId);
 
 export const pause = (deviceId: string | null) => command('/me/player/pause', deviceId);
 export const resume = (deviceId: string | null) => command('/me/player/play', deviceId);

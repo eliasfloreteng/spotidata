@@ -22,7 +22,8 @@ export type Exclusion =
 	| { kind: 'monthly'; label: string }
 	| { kind: 'generated'; label: string }
 	| { kind: 'inactive'; label: string; since: string }
-	| { kind: 'fresh'; label: string };
+	| { kind: 'fresh'; label: string }
+	| { kind: 'radio'; label: string };
 
 export interface CatalogPlaylist {
 	id: string;
@@ -107,6 +108,7 @@ interface Row {
 	last_added_at: string | null;
 	override: boolean | null;
 	fresh: boolean;
+	radio: boolean;
 }
 
 /** Every playlist in the account, most recently added to first. */
@@ -119,7 +121,8 @@ export async function listPlaylists(): Promise<CatalogPlaylist[]> {
 		       ${thumb('playlist_images', 'playlist_id', 'p.id')} as image,
 		       ${iso('la.last_added')} as last_added_at,
 		       o.eligible as override,
-		       exists (select 1 from discover_fresh_batches b where b.playlist_id = p.id) as fresh
+		       exists (select 1 from discover_fresh_batches b where b.playlist_id = p.id) as fresh,
+		       exists (select 1 from sortify_radio r where r.playlist_id = p.id) as radio
 		  from playlists p
 		  left join spotify_users u on u.id = p.owner_id
 		  left join lateral (
@@ -138,7 +141,9 @@ function toCatalog(r: Row): CatalogPlaylist {
 		? undefined
 		: r.fresh
 			? ({ kind: 'fresh', label: 'Fresh tracks being tried out' } as const)
-			: exclusionOf(r.name, r.last_added_at);
+			: r.radio
+				? ({ kind: 'radio', label: "Sortify's radio queue" } as const)
+				: exclusionOf(r.name, r.last_added_at);
 	const override = r.override ?? undefined;
 	return {
 		id: r.id,
@@ -152,7 +157,8 @@ function toCatalog(r: Row): CatalogPlaylist {
 		last_added_at: r.last_added_at ?? undefined,
 		exclusion,
 		override,
-		eligible: r.owned && (override ?? exclusion === undefined)
+		// The radio queue is rewritten on every start: never a place to sort into.
+		eligible: r.owned && !r.radio && (override ?? exclusion === undefined)
 	};
 }
 
