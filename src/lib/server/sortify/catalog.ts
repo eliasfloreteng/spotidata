@@ -109,6 +109,7 @@ interface Row {
 	override: boolean | null;
 	fresh: boolean;
 	radio: boolean;
+	morning: boolean;
 }
 
 /** Every playlist in the account, most recently added to first. */
@@ -122,7 +123,8 @@ export async function listPlaylists(): Promise<CatalogPlaylist[]> {
 		       ${iso('la.last_added')} as last_added_at,
 		       o.eligible as override,
 		       exists (select 1 from discover_fresh_batches b where b.playlist_id = p.id) as fresh,
-		       exists (select 1 from sortify_radio r where r.playlist_id = p.id) as radio
+		       exists (select 1 from sortify_radio r where r.playlist_id = p.id) as radio,
+		       exists (select 1 from sortify_morning m where m.playlist_id = p.id) as morning
 		  from playlists p
 		  left join spotify_users u on u.id = p.owner_id
 		  left join lateral (
@@ -143,7 +145,9 @@ function toCatalog(r: Row): CatalogPlaylist {
 			? ({ kind: 'fresh', label: 'Fresh tracks being tried out' } as const)
 			: r.radio
 				? ({ kind: 'radio', label: "Sortify's radio queue" } as const)
-				: exclusionOf(r.name, r.last_added_at);
+				: r.morning
+					? ({ kind: 'radio', label: 'The morning mix (Vakna)' } as const)
+					: exclusionOf(r.name, r.last_added_at);
 	const override = r.override ?? undefined;
 	return {
 		id: r.id,
@@ -157,8 +161,8 @@ function toCatalog(r: Row): CatalogPlaylist {
 		last_added_at: r.last_added_at ?? undefined,
 		exclusion,
 		override,
-		// The radio queue is rewritten on every start: never a place to sort into.
-		eligible: r.owned && !r.radio && (override ?? exclusion === undefined)
+		// The radio queue and the morning mix are rewritten on every start: never a place to sort into.
+		eligible: r.owned && !r.radio && !r.morning && (override ?? exclusion === undefined)
 	};
 }
 

@@ -329,6 +329,7 @@ everything here they are unauthenticated, because the host is tailnet-only.
 | `PUT /api/sortify/player/play\|pause\|resume\|seek\|next\|previous` | `{track, position_ms, device, context?}`; `context: "radio"` plays the radio's queue from `track` |
 | `GET`/`POST /api/sortify/radio` | The radio's queue as written, each song with its suggestions and `done` / `{device, track?}`: rebuild it, write it to the radio playlist and play it (below) |
 | `GET /api/sortify/player/wake?redirect=` | The link that starts Spotify on the phone (below) |
+| `POST /api/sortify/morning` | `{device?, wait?, dry_run?}`: rebuild the morning mix and play it on the phone once Spotify shows up there (below) |
 
 Errors are JSON with a stable `error` code: `reauthorize` (a scope is
 missing; `reauthorize_url` fixes it), `signed_out`, `rate_limited` (503 with
@@ -345,6 +346,20 @@ evenly over the whole queue in its own order, so a long listen hears all three
 and a short one does not hear only fresh tracks. `sortify_radio`
 holds its id and the queue as written; like the fresh-tracks playlist it is
 not library (`refresh_library`) and never a place to sort into.
+
+**The morning mix** ("Vakna") is Spotify music when the alarm is stopped.
+iOS alarms can't play Spotify and Spotify has no Shortcuts actions, so a
+Shortcut on the "Alarm is stopped" automation lowers the volume, opens
+Spotify (the phone then registers as a Connect device) and calls
+`POST /morning`, then steps the volume up over two minutes. The route draws 50
+liked songs from the 400 most played (at least three full plays, none played
+in the last twelve hours) at random, weighted by the square root of their
+plays, spreads six of this week's undecided fresh tracks through it after the
+first four, writes that to a private playlist "Vakna" and, once the phone
+shows up as a device (it polls for up to `wait` seconds, 40 by default),
+plays it from the top with shuffle off. `sortify_morning` holds the playlist
+id and the mix; like the radio it is not library and never a place to sort
+into.
 
 **The playlists Sortify sorts into** are the owned ones, less three kinds left
 out by default: monthly playlists ("Oktober", "Dreamy December - 2018") are a

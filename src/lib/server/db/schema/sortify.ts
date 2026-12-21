@@ -202,3 +202,21 @@ export const sortifyRadio = table(
 		)
 	]
 );
+
+/**
+ * The morning mix ("Vakna"): the private playlist that `POST
+ * /api/sortify/morning` rewrites and plays when the alarm is stopped. One row,
+ * like the radio. Its songs are only listened through, so it is not library
+ * (`refresh_library`) and never a place to sort into.
+ */
+export const sortifyMorning = table(
+	'sortify_morning',
+	{
+		id: smallint().primaryKey().default(1),
+		playlistId: text(),
+		trackIds: text().array().notNull().default(sql`'{}'::text[]`),
+		startedAt: tsNow(),
+		updatedAt: tsNow()
+	},
+	(t) => [check('sortify_morning_one_row', sql`${t.id} = 1`)]
+);
