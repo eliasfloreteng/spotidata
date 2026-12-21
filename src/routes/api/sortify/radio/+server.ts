@@ -6,8 +6,8 @@ import type { RequestHandler } from './$types';
  * GET — the radio's queue as last written to its playlist, each song with its
  * suggestions and whether it has been decided since (`done`).
  *
- * POST {device, track?} — rebuilds the queue (fresh tracks, then newly liked
- * songs, then the backlog), writes it to the radio playlist if it changed and
+ * POST {device, track?} — rebuilds the queue (fresh tracks, newly liked songs
+ * and the backlog, mixed), writes it to the radio playlist if it changed and
  * plays it on `device`, from the top or from `track`. Answers the queue.
  */
 export const GET: RequestHandler = ({ url }) => handle(url, async () => json(await radioState()));

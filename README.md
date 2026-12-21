@@ -338,9 +338,11 @@ missing; `reauthorize_url` fixes it), `signed_out`, `rate_limited` (503 with
 to song by itself (the app is suspended in a pocket, and the iOS Spotify app
 won't play a bare list of tracks), so the queue is a private playlist,
 "Sortify · Radio", that `POST /radio` rewrites (only if it changed) and plays
-as a context: this week's fresh tracks, then the songs liked in the last 30
-days that sit in no eligible playlist, then the backlog (played at least
-twice, in no eligible playlist, ranked as the sort queue). `sortify_radio`
+as a context. It mixes this week's fresh tracks, the songs liked in the last
+30 days that sit in no eligible playlist and the backlog (played at least
+twice, in no eligible playlist, ranked as the sort queue), each part spread
+evenly over the whole queue in its own order, so a long listen hears all three
+and a short one does not hear only fresh tracks. `sortify_radio`
 holds its id and the queue as written; like the fresh-tracks playlist it is
 not library (`refresh_library`) and never a place to sort into.
 

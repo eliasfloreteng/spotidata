@@ -173,8 +173,8 @@ export const sortifyDigests = table('sortify_digests', {
 
 /**
  * Sortify's radio: one private playlist in the account that holds the queue the
- * phone is listening through (fresh tracks, then newly liked songs, then the
- * backlog), rewritten each time the radio starts. Playing it as a context is
+ * phone is listening through (fresh tracks, newly liked songs and the backlog,
+ * mixed), rewritten each time the radio starts. Playing it as a context is
  * what lets Spotify move on to the next song by itself while Sortify sits
  * suspended in a pocket. Like the fresh-tracks playlist it is not library: the
  * songs in it are only being listened through (`refresh_library`, the catalog).

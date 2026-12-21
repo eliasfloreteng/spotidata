@@ -25,16 +25,17 @@ import type { Candidate } from './engine.ts';
  * Sortify's radio: what the phone listens through on the go, played by Spotify
  * as one playlist so it moves on by itself while the app is suspended.
  *
- * The queue is the week's fresh tracks first, then the songs liked in the last
- * month that sit in no eligible playlist, then the backlog (liked songs played
- * at least twice, the most played and most left out first). It is written to
- * one private playlist each time the radio starts, unless it has not changed.
+ * The queue mixes three parts: the week's fresh tracks, the songs liked in the
+ * last month that sit in no eligible playlist, and the backlog (liked songs
+ * played at least twice, the most played and most left out first), each spread
+ * evenly over the whole queue (`mix`). It is written to one private playlist
+ * each time the radio starts, unless it has not changed.
  * Each song carries what the app needs to file it with one tap: its
  * suggestions, best first.
  */
 
 const PLAYLIST_NAME = 'Sortify · Radio';
-const PLAYLIST_DESCRIPTION = 'What Sortify is playing through: fresh tracks, then songs to sort · filled by Spotidata';
+const PLAYLIST_DESCRIPTION = 'What Sortify is playing through: fresh tracks and songs to sort · filled by Spotidata';
 
 /** How many songs each part of the queue contributes at most. */
 const LIMITS = { fresh: 50, new: 40, backlog: 60 } as const;
@@ -98,7 +99,21 @@ async function freshItems(): Promise<RadioItem[]> {
 	return tracks.map((t): RadioItem => ({ kind: 'fresh', song: t.song, track: t, card: cards.get(t.id), done: false }));
 }
 
-/** The queue as it would be written now, best first. */
+/**
+ * The parts woven into one queue, each spread evenly over all of it: a song's
+ * place is how far through its own part it is, so 50 fresh, 40 new and 60
+ * backlog songs come out about one of each in turn, every part still best
+ * first, and a short part is spread thin rather than played out at the top.
+ * Ties go to the earlier part, so the queue opens with the first of each.
+ */
+export function mix<T>(parts: T[][]): T[] {
+	return parts
+		.flatMap((part, p) => part.map((item, i) => ({ item, p, at: i / part.length })))
+		.sort((a, b) => a.at - b.at || a.p - b.p)
+		.map((x) => x.item);
+}
+
+/** The queue as it would be written now, its parts mixed. */
 async function buildQueue(): Promise<RadioItem[]> {
 	const [fresh, ctx] = await Promise.all([freshItems(), context(1)]);
 	const seen = new Set(fresh.map((f) => f.song));
@@ -119,11 +134,11 @@ async function buildQueue(): Promise<RadioItem[]> {
 		seen
 	);
 	const [newJson, backlogJson] = await Promise.all([render(ctx, newly), render(ctx, backlog)]);
-	return [
-		...fresh,
-		...newJson.map((c) => candidateItem('new', c)),
-		...backlogJson.map((c) => candidateItem('backlog', c))
-	];
+	return mix([
+		fresh,
+		newJson.map((c) => candidateItem('new', c)),
+		backlogJson.map((c) => candidateItem('backlog', c))
+	]);
 }
 
 /**
