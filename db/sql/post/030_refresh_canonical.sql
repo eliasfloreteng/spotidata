@@ -3,6 +3,20 @@
 -- Fully idempotent and range-independent: running it twice must produce a
 -- byte-identical table (asserted by scripts/verify-canonical.ts). It holds no
 -- user data, so a regrouping can never destroy anything.
+--
+-- Everything is computed from scratch, but only the rows that came out
+-- different are written, here and in the other rebuilds (040, 050, 060): most
+-- runs change a handful of rows, and rewriting the rest was most of what this
+-- database wrote. The rows that are already right are taken out with EXCEPT
+-- (which counts two NULLs as equal) rather than by a WHERE on the DO UPDATE,
+-- which would still lock, and so write, every one of them.
+--
+-- That comparison is only as good as what it can see, and a rebuild that has
+-- not committed yet is invisible to it: it could leave a row alone that the
+-- other one is about to overwrite with an older answer. So the rebuilds of one
+-- table take turns. The lock has to stay the first statement: each statement
+-- after it sees what the rebuild before it committed, so the last to run is
+-- always right.
 
 CREATE OR REPLACE FUNCTION spotidata.refresh_canonical_tracks()
 RETURNS TABLE (groups bigint, tracks bigint) LANGUAGE plpgsql AS $$
@@ -10,6 +24,8 @@ DECLARE
   n_groups bigint;
   n_tracks bigint;
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('spotidata.refresh_canonical_tracks', 0));
+
   -- 1. Assign every non-local track a grouping key.
   --    Precedence: manual override > ISRC > title/duration/artist heuristic.
   CREATE TEMP TABLE _k ON COMMIT DROP AS
@@ -66,20 +82,29 @@ BEGIN
 
   CREATE UNIQUE INDEX ON _agg (cid);
 
-  INSERT INTO canonical_tracks AS c
+  -- `refreshed_at` is therefore when a row last changed.
+  INSERT INTO canonical_tracks
     (id, kind, isrc, title, duration_ms, explicit, representative_track_id,
      primary_artist_id, primary_album_id, max_popularity, copy_count,
      earliest_release_date, refreshed_at)
-  SELECT r.cid,
-         CASE WHEN r.cid LIKE 'isrc:%' THEN 'isrc' ELSE 'fallback' END,
-         CASE WHEN r.cid LIKE 'isrc:%' THEN substring(r.cid FROM 6) END,
-         r.name, r.duration_ms, r.explicit, r.id,
-         (SELECT artist_id FROM track_artists
-           WHERE track_id = r.id ORDER BY position, artist_id LIMIT 1),
-         r.album_id,
-         g.max_pop, g.n, g.earliest, now()
-  FROM _rep r
-  JOIN _agg g ON g.cid = r.cid
+  SELECT changed.*, now()
+  FROM (
+    SELECT r.cid,
+           CASE WHEN r.cid LIKE 'isrc:%' THEN 'isrc' ELSE 'fallback' END,
+           CASE WHEN r.cid LIKE 'isrc:%' THEN substring(r.cid FROM 6) END,
+           r.name, r.duration_ms, r.explicit, r.id,
+           (SELECT artist_id FROM track_artists
+             WHERE track_id = r.id ORDER BY position, artist_id LIMIT 1),
+           r.album_id,
+           g.max_pop, g.n, g.earliest
+    FROM _rep r
+    JOIN _agg g ON g.cid = r.cid
+    EXCEPT
+    SELECT id, kind, isrc, title, duration_ms, explicit, representative_track_id,
+           primary_artist_id, primary_album_id, max_popularity, copy_count,
+           earliest_release_date
+    FROM canonical_tracks
+  ) changed
   ON CONFLICT (id) DO UPDATE SET
     kind = excluded.kind,
     isrc = excluded.isrc,
@@ -111,17 +136,31 @@ BEGIN
    WHERE NOT EXISTS (SELECT 1 FROM _k WHERE cid = c.id);
 
   -- 6. Artist credits, unioned across every copy of the recording.
-  DELETE FROM canonical_track_artists;
-  INSERT INTO canonical_track_artists
-    (canonical_track_id, artist_id, position, on_representative)
+  CREATE TEMP TABLE _cta ON COMMIT DROP AS
   SELECT k.cid,
          ta.artist_id,
-         min(ta.position)::smallint,
-         bool_or(ta.track_id = r.id)
+         min(ta.position)::smallint  AS position,
+         bool_or(ta.track_id = r.id) AS on_representative
   FROM _k k
   JOIN track_artists ta ON ta.track_id = k.track_id
   JOIN _rep r ON r.cid = k.cid
   GROUP BY k.cid, ta.artist_id;
+
+  CREATE UNIQUE INDEX ON _cta (cid, artist_id);
+
+  DELETE FROM canonical_track_artists c WHERE NOT EXISTS (
+    SELECT 1 FROM _cta WHERE cid = c.canonical_track_id AND artist_id = c.artist_id);
+
+  INSERT INTO canonical_track_artists
+    (canonical_track_id, artist_id, position, on_representative)
+  SELECT cid, artist_id, position, on_representative
+  FROM _cta
+  EXCEPT
+  SELECT canonical_track_id, artist_id, position, on_representative
+  FROM canonical_track_artists
+  ON CONFLICT (canonical_track_id, artist_id) DO UPDATE SET
+    position = excluded.position,
+    on_representative = excluded.on_representative;
 
   SELECT count(*) INTO n_groups FROM canonical_tracks;
   SELECT count(*) INTO n_tracks FROM _k;

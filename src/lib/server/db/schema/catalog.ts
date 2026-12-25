@@ -99,6 +99,7 @@ export const albumGroups = table(
 		/** Editions in the group; > 1 means we actually deduplicated something. */
 		copyCount: integer().notNull().default(1),
 		earliestReleaseDate: date(),
+		/** When the row last changed: a rebuild that finds it right leaves it alone. */
 		refreshedAt: tsNow()
 	},
 	(t) => [
@@ -230,6 +231,7 @@ export const canonicalTracks = table(
 		maxPopularity: smallint(),
 		copyCount: integer().notNull().default(1),
 		earliestReleaseDate: date(),
+		/** When the row last changed: a rebuild that finds it right leaves it alone. */
 		refreshedAt: tsNow()
 	},
 	(t) => [

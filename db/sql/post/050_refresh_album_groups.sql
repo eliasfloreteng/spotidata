@@ -7,7 +7,9 @@
 -- them would both miss real duplicates and fuse unrelated releases.
 --
 -- Like refresh_canonical_tracks(), this holds zero user data, is idempotent,
--- and is range-independent: running it twice produces an identical table.
+-- and is range-independent: running it twice produces an identical table. It
+-- too writes only the rows that differ, and takes the lock for the reason given
+-- there.
 
 CREATE OR REPLACE FUNCTION spotidata.refresh_album_groups()
 RETURNS TABLE (groups bigint, albums bigint) LANGUAGE plpgsql AS $$
@@ -15,6 +17,8 @@ DECLARE
   n_groups bigint;
   n_albums bigint;
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('spotidata.refresh_album_groups', 0));
+
   -- 1. Key every album.
   --
   --    Only an album we hold in FULL takes a track-set key: a half-fetched
@@ -85,21 +89,27 @@ BEGIN
 
   CREATE UNIQUE INDEX ON _aagg (gid);
 
-  INSERT INTO album_groups AS g
+  INSERT INTO album_groups
     (id, kind, title, representative_album_id, primary_artist_id,
      track_count, copy_count, earliest_release_date, refreshed_at)
-  SELECT r.gid,
-         CASE WHEN r.gid LIKE 'trk:%' THEN 'tracks' ELSE 'solo' END,
-         r.name,
-         r.id,
-         (SELECT artist_id FROM album_artists
-           WHERE album_id = r.id ORDER BY position, artist_id LIMIT 1),
-         r.n_tracks,
-         g2.n,
-         g2.earliest,
-         now()
-  FROM _arep r
-  JOIN _aagg g2 ON g2.gid = r.gid
+  SELECT changed.*, now()
+  FROM (
+    SELECT r.gid,
+           CASE WHEN r.gid LIKE 'trk:%' THEN 'tracks' ELSE 'solo' END,
+           r.name,
+           r.id,
+           (SELECT artist_id FROM album_artists
+             WHERE album_id = r.id ORDER BY position, artist_id LIMIT 1),
+           r.n_tracks,
+           g2.n,
+           g2.earliest
+    FROM _arep r
+    JOIN _aagg g2 ON g2.gid = r.gid
+    EXCEPT
+    SELECT id, kind, title, representative_album_id, primary_artist_id,
+           track_count, copy_count, earliest_release_date
+    FROM album_groups
+  ) changed
   ON CONFLICT (id) DO UPDATE SET
     kind = excluded.kind,
     title = excluded.title,
