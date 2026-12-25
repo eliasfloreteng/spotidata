@@ -332,14 +332,16 @@ export const finalize: Task = async (payload, helpers) => {
  * The phase chain is event-driven, so any missed `phase:complete` strands the
  * run at 'running' with an empty queue — invisible except as a sync that never
  * ends. This closes out a run whose phases are all settled, and fails one that
- * has had no queued work and no progress for an hour.
+ * has had no queued work and no progress for an hour. A job out of retries stays
+ * in the queue's table for good, but nothing will run it, so it doesn't count.
  */
 export const watchdog: Task = async (_payload, helpers) => {
 	const { rows } = await db.execute<{ id: number; unsettled: number; queued: number; idle_s: number }>(sql`
 		select r.id,
 		       count(*) filter (where p.status not in ('completed','skipped','failed'))::int as unsettled,
 		       (select count(*)::int from graphile_worker._private_jobs j
-		         where j.key like 'sync:' || r.id || ':%')                                   as queued,
+		         where j.key like 'sync:' || r.id || ':%'
+		           and (j.locked_at is not null or j.attempts < j.max_attempts))              as queued,
 		       extract(epoch from now() - greatest(
 		         r.started_at, coalesce(max(p.finished_at), r.started_at)))::int              as idle_s
 		  from sync_runs r
