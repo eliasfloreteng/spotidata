@@ -48,9 +48,10 @@ const UNREAD = [
  * remember to announce itself.
  *
  * It is Postgres's own count of rows inserted, updated and deleted across the
- * data tables. Every table counts unless it is named as unread, so a table
- * added later is covered by default: forgetting one costs a recompute, never
- * a stale page. The counters reach the statistics a moment after the commit
+ * tables of `public`, and in the engine's `files`, which the overview counts to
+ * say how much of the library is downloaded. Every table of `public` counts
+ * unless it is named as unread, so one added later is covered by default:
+ * forgetting it costs a recompute, never a stale page. The counters reach the statistics a moment after the commit
  * (at most ~10s, when the writing connection goes idle), never before it, so a
  * page computed against data that has since changed is always recomputed
  * once the count catches up.
@@ -59,9 +60,10 @@ export async function dataVersion(): Promise<string> {
 	const rows = await query<{ v: string }>(sql`
 		select coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::text as v
 		  from pg_stat_user_tables
-		 where schemaname = 'public'
-		   and relname <> all (${`{${UNREAD.join(',')}}`}::text[])
-		   and relname not like 'sortify\_%'
+		 where (schemaname = 'public'
+		        and relname <> all (${`{${UNREAD.join(',')}}`}::text[])
+		        and relname not like 'sortify\_%')
+		    or (schemaname = 'deckhand' and relname = 'files')
 	`);
 	return rows[0]?.v ?? '0';
 }
