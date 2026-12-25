@@ -52,34 +52,32 @@ import { sortifyRadioWatch, sortifyRemind } from './sortify.ts';
  */
 const seedAlbumTracks: Task = async (payload, helpers) => {
 	const { runId } = payload as { runId: number };
-	const { rows } = await db.execute<{ total: number; done: number }>(sql`
-		select total, done from sync_phases where run_id = ${runId} and key = 'album_tracks'
-	`);
-	const total = rows[0]?.total ?? 0;
+	const jobKey = `sync:${runId}:done:album_tracks`;
 
-	if (total === 0) {
-		await db.execute(sql`
-			update sync_phases set status = 'completed', finished_at = now()
-			 where run_id = ${runId} and key = 'album_tracks'
-		`);
-		await helpers.addJob('phase:complete', { runId, phaseKey: 'album_tracks' }, {
-			jobKey: `sync:${runId}:done:album_tracks`,
-			jobKeyMode: 'unsafe_dedupe'
-		});
-		return;
+	// A `phase:complete` from before the last albums batch may still be queued or
+	// running. Taking its key away first means no later one is dropped as its
+	// duplicate, which would leave nobody to carry the run on.
+	await db.execute(sql`select 1 from graphile_worker.remove_job(${jobKey})`);
+
+	const { rows } = await db.execute<{ total: number; done: number }>(sql`
+		update sync_phases
+		   set status = case when done >= total then 'completed' else 'running' end,
+		       started_at = coalesce(started_at, now()),
+		       finished_at = case when done >= total then now() end
+		 where run_id = ${runId} and key = 'album_tracks'
+		returning total, done
+	`);
+	const { total = 0, done = 0 } = rows[0] ?? {};
+	if (total > 0) {
+		await logEvent(runId, 'info', `Album track overflow: ${total} long albums`, null, 'album_tracks');
 	}
 
-	await db.execute(sql`
-		update sync_phases set status = 'running', started_at = coalesce(started_at, now())
-		 where run_id = ${runId} and key = 'album_tracks'
-	`);
-	await logEvent(runId, 'info', `Album track overflow: ${total} long albums`, null, 'album_tracks');
-
-	// The jobs are already queued; if they all finished before this ran, close
-	// the phase out here rather than waiting for an increment that never comes.
-	if ((rows[0]?.done ?? 0) >= total) {
+	// The jobs are already queued; if there are none, or they all finished before
+	// this ran, close the phase out here rather than waiting for an increment
+	// that never comes.
+	if (done >= total) {
 		await helpers.addJob('phase:complete', { runId, phaseKey: 'album_tracks' }, {
-			jobKey: `sync:${runId}:done:album_tracks`,
+			jobKey,
 			jobKeyMode: 'unsafe_dedupe'
 		});
 	}

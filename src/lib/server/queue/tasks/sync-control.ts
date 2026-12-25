@@ -17,25 +17,26 @@ import {
 } from '../phases.ts';
 
 /**
- * Which phase kicks off which. Graphile Worker has no join primitive, so the
- * chain is driven by `phase:complete`, which fires exactly once per phase via
- * the counter check in runLeafTask.
+ * Which phase kicks off which: the task that seeds the next phase, and that
+ * phase's key. Graphile Worker has no join primitive, so the chain is driven by
+ * `phase:complete`, which the counter check in runLeafTask queues. It can fire
+ * more than once for a phase, so phaseComplete opens each next phase only once.
  */
-const NEXT: Partial<Record<PhaseKey, string>> = {
+const NEXT: Partial<Record<PhaseKey, { task: string; opens: PhaseKey }>> = {
 	// `liked` and `playlists` both run after `profile`; albums must wait for
-	// BOTH, so its trigger is guarded by allPhasesDone() below.
-	playlist_items: 'sync:seed-albums',
-	liked: 'sync:seed-albums',
-	albums: 'sync:seed-album-tracks',
-	album_tracks: 'sync:seed-artists',
+	// BOTH, so its trigger is guarded in phaseComplete below.
+	playlist_items: { task: 'sync:seed-albums', opens: 'albums' },
+	liked: { task: 'sync:seed-albums', opens: 'albums' },
+	albums: { task: 'sync:seed-album-tracks', opens: 'album_tracks' },
+	album_tracks: { task: 'sync:seed-artists', opens: 'artists' },
 	// Played-but-never-saved tracks have to exist before the ISRC grouping runs,
 	// or a whole run goes by with the listening history unable to name a
 	// recording — hence the detour between artists and canonicalize.
-	artists: 'sync:seed-plays-resolve',
-	plays_resolve: 'sync:canonicalize',
-	canonicalize: 'sync:derive',
-	derive: 'sync:seed-hydrate',
-	hydrate: 'sync:canonicalize-final'
+	artists: { task: 'sync:seed-plays-resolve', opens: 'plays_resolve' },
+	plays_resolve: { task: 'sync:canonicalize', opens: 'canonicalize' },
+	canonicalize: { task: 'sync:derive', opens: 'derive' },
+	derive: { task: 'sync:seed-hydrate', opens: 'hydrate' },
+	hydrate: { task: 'sync:canonicalize-final', opens: 'finalize' }
 };
 
 export const syncStart: Task = async (payload, helpers) => {
@@ -83,9 +84,16 @@ export const syncStart: Task = async (payload, helpers) => {
 	await helpers.addJob('sync:profile', { runId, mode }, { jobKey: `sync:${runId}:profile` });
 };
 
-/** Fires once per phase; advances the chain. */
-export const phaseComplete: Task = async (payload, helpers) => {
+/** Advances the chain. Safe to run twice for the same phase. */
+export const phaseComplete: Task = async (payload) => {
 	const { runId, phaseKey } = payload as { runId: number; phaseKey: PhaseKey };
+
+	// Every albums batch can add long albums to this phase, so its counter can
+	// fill up while batches are still being fetched, and going on then would group
+	// tracks those batches have yet to write. Nothing is lost by returning:
+	// seedAlbumTracks looks at the counter again once the albums are in.
+	if (phaseKey === 'album_tracks' && !(await albumTracksDone(runId))) return;
+
 	await completePhase(runId, phaseKey);
 	await flushCallStats();
 
@@ -94,7 +102,7 @@ export const phaseComplete: Task = async (payload, helpers) => {
 
 	// Albums depend on liked AND playlist_items; only proceed once both are
 	// settled, otherwise we would seed album fetching from a half-built library.
-	if (next === 'sync:seed-albums') {
+	if (next.opens === 'albums') {
 		const { rows } = await db.execute<{ pending: number }>(sql`
 			select count(*)::int as pending from sync_phases
 			 where run_id = ${runId}
@@ -102,13 +110,43 @@ export const phaseComplete: Task = async (payload, helpers) => {
 			   and status not in ('completed','skipped','failed')
 		`);
 		if ((rows[0]?.pending ?? 0) > 0) return;
-
-		// Album discovery reads library_tracks, so derive it first.
-		await db.execute(sql`select spotidata.refresh_library()`);
 	}
 
-	await helpers.addJob(next, { runId }, { jobKey: `sync:${runId}:${next}`, jobKeyMode: 'unsafe_dedupe' });
+	// `started_at` marks the next phase as handed over. It commits together with
+	// the job, so a second `phase:complete` finds it set and stops, and a crash
+	// in between leaves neither.
+	await db.transaction(async (tx) => {
+		const { rows: opened } = await tx.execute(sql`
+			update sync_phases set started_at = now()
+			 where run_id = ${runId} and key = ${next.opens} and started_at is null
+			returning id
+		`);
+		if (opened.length === 0) return;
+
+		// Album discovery reads library_tracks, so derive it first.
+		if (next.opens === 'albums') await tx.execute(sql`select spotidata.refresh_library()`);
+
+		await tx.execute(sql`
+			select graphile_worker.add_job(
+				${next.task}, ${JSON.stringify({ runId })}::json,
+				job_key => ${`sync:${runId}:${next.task}`}, job_key_mode => 'unsafe_dedupe')
+		`);
+	});
 };
+
+/** Whether every album is in and so is the rest of every long one. */
+async function albumTracksDone(runId: number): Promise<boolean> {
+	const { rows } = await db.execute(sql`
+		select 1
+		  from sync_phases a
+		  join sync_phases t on t.run_id = a.run_id and t.key = 'album_tracks'
+		 where a.run_id = ${runId}
+		   and a.key = 'albums'
+		   and a.status in ('completed','skipped','failed')
+		   and t.done >= t.total
+	`);
+	return rows.length > 0;
+}
 
 // ------------------------------------------------------- derived SQL phases
 
