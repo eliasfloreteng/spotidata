@@ -57,7 +57,7 @@ export function parseSource(raw: string | null): FeedSource | null {
 	return m?.[1] ? { kind: 'playlist', id: m[1] } : null;
 }
 
-/** Recording → owned playlists holding it, as a CTE named `membership`. */
+/** Recording → owned playlists holding it, for every recording: `membership`, joined as `m`. */
 const MEMBERSHIP = sql`
 	membership as (
 	  select st.canonical_track_id as recording,
@@ -69,14 +69,31 @@ const MEMBERSHIP = sql`
 	   group by 1
 	)`;
 
+/** The owned playlists holding one recording, looked up on its own; NULL for none. */
+const playlistsHolding = (recording: string) => sql`(
+	select array_agg(distinct pt.playlist_id order by pt.playlist_id)
+	  from spotify_tracks same
+	  join playlist_tracks pt on pt.track_id = same.id
+	  join playlists p on p.id = pt.playlist_id and p.is_owned and p.removed_at is null
+	 where same.canonical_track_id = ${sql.raw(recording)})`;
+
+/** Up to about this many tracks, looking memberships up one by one reads less than grouping them all. */
+const FEW = 1000;
+
 /**
  * One JSON object per row of `ordered(track_id, ord)`, in `ord` order. Built in
  * Postgres so ten thousand liked songs cross into JS as one string. `discover`
  * is an expression over `ordered o` for the field of that name.
+ *
+ * `few` looks memberships up per track, which reads a fraction of what grouping
+ * every owned playlist does for a page of songs, but costs more for a whole feed.
  */
-function trackJsonArray(ordered: SQL, discover: SQL = sql`null::json`): SQL {
+function trackJsonArray(
+	ordered: SQL,
+	{ discover = sql`null::json`, few = false }: { discover?: SQL; few?: boolean } = {}
+): SQL {
 	return sql`
-		with ordered as (${ordered}), ${MEMBERSHIP}
+		with ordered as (${ordered})${few ? sql`` : sql`, ${MEMBERSHIP}`}
 		select coalesce(json_agg(json_strip_nulls(json_build_object(
 		  'id', st.id,
 		  'name', st.name,
@@ -98,14 +115,14 @@ function trackJsonArray(ordered: SQL, discover: SQL = sql`null::json`): SQL {
 		             group by ag.genre
 		             order by min(ta.position), ag.genre
 		             limit 6) g),
-		  'in', coalesce(m.playlist_ids, '{}'),
+		  'in', coalesce(${few ? playlistsHolding('ct.id') : sql`m.playlist_ids`}, '{}'),
 		  'discover', ${discover}
 		)) order by o.ord), '[]')::text as body
 		  from ordered o
 		  join spotify_tracks st on st.id = o.track_id
 		  join canonical_tracks ct on ct.id = st.canonical_track_id
 		  left join albums al on al.id = st.album_id
-		  left join membership m on m.recording = ct.id
+		  ${few ? sql`` : sql`left join membership m on m.recording = ct.id`}
 	`;
 }
 
@@ -163,11 +180,13 @@ export async function feedJson(source: FeedSource): Promise<string> {
 						   and not exists (select 1 from library_canonical lc
 						                    where lc.canonical_track_id = st.canonical_track_id)
 					`,
-					sql`json_build_object(
-						'carriers', o.carriers,
-						'playlists', (select coalesce(json_agg(d.name order by p.n), '[]')
-						                from unnest(o.playlist_ids) with ordinality as p(id, n)
-						                join discovered_playlists d on d.id = p.id))`
+					{
+						discover: sql`json_build_object(
+							'carriers', o.carriers,
+							'playlists', (select coalesce(json_agg(d.name order by p.n), '[]')
+							                from unnest(o.playlist_ids) with ordinality as p(id, n)
+							                join discovered_playlists d on d.id = p.id))`
+					}
 				)
 			);
 		case 'playlist':
@@ -193,10 +212,13 @@ export async function playlistExists(id: string): Promise<boolean> {
 export async function tracksByIds(ids: string[]): Promise<SortifyTrack[]> {
 	if (ids.length === 0) return [];
 	const body = await runJson(
-		trackJsonArray(sql`
-			select t.id as track_id, t.ord
-			  from jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb) with ordinality as t(id, ord)
-		`)
+		trackJsonArray(
+			sql`
+				select t.id as track_id, t.ord
+				  from jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb) with ordinality as t(id, ord)
+			`,
+			{ few: ids.length <= FEW }
+		)
 	);
 	return JSON.parse(body) as SortifyTrack[];
 }
@@ -209,20 +231,24 @@ export async function tracksByIds(ids: string[]): Promise<SortifyTrack[]> {
 export async function tracksByArtist(artistId: string, source: FeedSource | null): Promise<SortifyTrack[]> {
 	const playlistId = source?.kind === 'playlist' ? source.id : null;
 	const body = await runJson(
-		trackJsonArray(sql`
-			select track_id, min(ord) as ord from (
-			  select s.track_id, row_number() over (order by s.added_at desc, s.track_id) as ord
-			    from saved_tracks s
-			   where s.removed_at is null
-			     and exists (select 1 from track_artists ta where ta.track_id = s.track_id and ta.artist_id = ${artistId})
-			  union all
-			  select pt.track_id, 1000000 + pt.position
-			    from playlist_tracks pt
-			   where pt.playlist_id = ${playlistId} and pt.track_id is not null
-			     and exists (select 1 from track_artists ta where ta.track_id = pt.track_id and ta.artist_id = ${artistId})
-			) x
-			group by track_id
-		`)
+		trackJsonArray(
+			sql`
+				select track_id, min(ord) as ord from (
+				  select s.track_id, row_number() over (order by s.added_at desc, s.track_id) as ord
+				    from saved_tracks s
+				   where s.removed_at is null
+				     and exists (select 1 from track_artists ta where ta.track_id = s.track_id and ta.artist_id = ${artistId})
+				  union all
+				  select pt.track_id, 1000000 + pt.position
+				    from playlist_tracks pt
+				   where pt.playlist_id = ${playlistId} and pt.track_id is not null
+				     and exists (select 1 from track_artists ta where ta.track_id = pt.track_id and ta.artist_id = ${artistId})
+				) x
+				group by track_id
+			`,
+			// The busiest artist has a few hundred at most.
+			{ few: true }
+		)
 	);
 	return JSON.parse(body) as SortifyTrack[];
 }
@@ -232,13 +258,7 @@ export async function membershipOf(recordings: string[]): Promise<Record<string,
 	if (recordings.length === 0) return {};
 	const rows = await query<{ recording: string; playlist_ids: string[] }>(sql`
 		select r.recording,
-		       coalesce((
-		         select array_agg(distinct pt.playlist_id order by pt.playlist_id)
-		           from spotify_tracks st
-		           join playlist_tracks pt on pt.track_id = st.id
-		           join playlists p on p.id = pt.playlist_id and p.is_owned and p.removed_at is null
-		          where st.canonical_track_id = r.recording
-		       ), '{}') as playlist_ids
+		       coalesce(${playlistsHolding('r.recording')}, '{}') as playlist_ids
 		  from unnest(${textArray(recordings)}) as r(recording)
 	`);
 	return Object.fromEntries(rows.map((r) => [r.recording, r.playlist_ids]));
