@@ -673,7 +673,8 @@ export function buildSnapshot({ data, holdOut }: BuildInput): Snapshot {
 
 const MAX_AGE_MS = 15 * 60_000;
 let cached: { snapshot: Snapshot; key: string } | null = null;
-let building: Promise<Snapshot> | null = null;
+/** The build started last, with the key it was read under. */
+let building: { key: string; snapshot: Promise<Snapshot> } | null = null;
 
 /** Moves when a sync lands or the liked songs change behind Sortify's back. */
 async function mirrorKey(): Promise<string> {
@@ -691,14 +692,17 @@ export async function getSnapshot(): Promise<Snapshot> {
 	if (cached && cached.key === key && Date.now() - cached.snapshot.builtAt < MAX_AGE_MS) {
 		return cached.snapshot;
 	}
-	building ??= (async () => {
-		try {
-			const snapshot = buildSnapshot({ data: await loadLibrary() });
-			cached = { snapshot, key };
-			return snapshot;
-		} finally {
-			building = null;
-		}
-	})();
-	return building;
+	// Joined only under the same key: a build that began before Sortify's own
+	// write may have read the playlists without it.
+	if (building?.key === key) return building.snapshot;
+	const build = { key, snapshot: loadLibrary().then((data) => buildSnapshot({ data })) };
+	building = build;
+	try {
+		const snapshot = await build.snapshot;
+		// One that a newer build has overtaken is for its own callers only.
+		if (building === build) cached = { snapshot, key };
+		return snapshot;
+	} finally {
+		if (building === build) building = null;
+	}
 }
