@@ -56,7 +56,7 @@ export const playlists = table(
 		/**
 		 * The snapshot whose items are currently stored. Incremental syncs skip
 		 * a playlist entirely while this matches the live `snapshotId`, which is
-		 * what keeps a resync at a few hundred requests instead of ~425.
+		 * what keeps a resync at a handful of requests instead of ~325.
 		 */
 		itemsSyncedSnapshotId: text(),
 		itemsSyncedAt: ts(),

@@ -29,7 +29,7 @@ export const PAGE = {
 	savedTracks: 50,
 	savedAlbums: 50,
 	playlists: 50,
-	playlistItems: 50,
+	playlistItems: 100,
 	albumTracks: 50,
 	following: 50
 } as const;
@@ -64,8 +64,20 @@ export const getRecentlyPlayed = (after?: number, limit = 50) =>
 export const getMyPlaylists = (offset: number, limit = PAGE.playlists) =>
 	spotifyGet<Paging<SimplifiedPlaylist | null>>('/me/playlists', { query: { limit, offset } });
 
+/** Every property of `SimplifiedPlaylist`: one added there has to be asked for here too. */
+const PLAYLIST_FIELDS =
+	'id,name,description,collaborative,public,snapshot_id,owner,images,tracks(href,total),external_urls,href,uri,type';
+
+/**
+ * One playlist as the listing shows it. Without `fields` Spotify also sends its
+ * first 100 items, up to a megabyte no caller reads: the items are paged
+ * separately (`getPlaylistItems`).
+ */
 export const getPlaylist = (id: string) =>
-	spotifyFetch<SimplifiedPlaylist>(`/playlists/${id}`, { allowNotFound: true });
+	spotifyFetch<SimplifiedPlaylist>(`/playlists/${id}`, {
+		allowNotFound: true,
+		query: { fields: PLAYLIST_FIELDS }
+	});
 
 export const getPlaylistItems = (id: string, offset: number, limit = PAGE.playlistItems) =>
 	spotifyGet<Paging<PlaylistTrackItem>>(`/playlists/${id}/tracks`, {

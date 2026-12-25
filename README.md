@@ -179,13 +179,16 @@ playlist can feed any automation, including one pasted as a link that this
 database has never ingested; it is fetched on demand, the same path `/track`
 and `/album` use for an entity a page asks for.
 
-Freshness costs one request per source per run: `GET /playlists/{id}` says
-whether the snapshot moved, and only the sources that moved have their item
-pages re-read. New sources are backfilled by default — the alternative, "only
-tracks added from now on", records what the source already holds as seen
-without pushing any of it, and applies at the moment each source is attached
-rather than when the automation was created. Runs happen hourly, after every
-completed sync, and inline when the button is pressed.
+Freshness costs one read of the account's listing per run (a request per 50
+playlists), which says whether each source's snapshot moved, plus one
+`GET /playlists/{id}` for each source the account does not list. With few
+sources that `GET` is used for all of them, when it comes to fewer requests.
+Only the sources that moved have their item pages re-read. New sources are
+backfilled by default — the alternative, "only tracks added from now on",
+records what the source already holds as seen without pushing any of it, and
+applies at the moment each source is attached rather than when the automation
+was created. Runs happen hourly, after every completed sync, and inline when
+the button is pressed.
 
 **`/dj` finds the next record.** The pool is every library recording
 Deckhand has downloaded, with the tempo and key of the file itself (below).
