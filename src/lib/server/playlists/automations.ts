@@ -15,12 +15,14 @@ import { canWritePlaylists, readAuthState } from '../spotify/auth.ts';
 import {
 	addPlaylistItems,
 	createPlaylist,
+	getMyPlaylists,
 	getPlaylist,
 	getPlaylistItemIds,
 	PAGE,
 	PLAYLIST_ITEMS_PER_REQUEST
 } from '../spotify/endpoints.ts';
 import { PlaylistScopeError } from '../spotify/errors.ts';
+import type { SimplifiedPlaylist } from '../spotify/types.ts';
 import { spotifyLink } from '../../utils/spotify-uri.ts';
 
 /**
@@ -96,13 +98,18 @@ export async function runAutomation(id: string): Promise<AutomationRunResult> {
 		// --- what the sources hold now ---------------------------------------
 		//
 		// The mirror is only as fresh as the last sync, and a run an hour after
-		// somebody dropped a song into a folder should carry that song. One GET
-		// per source answers whether anything moved; the item pages are only
-		// fetched for the sources whose snapshot actually changed, which on a
-		// quiet hour is none of them.
+		// somebody dropped a song into a folder should carry that song. The
+		// account's listing says whether anything moved, and a source it lacks is
+		// asked for by itself; the item pages are only fetched for the sources
+		// whose snapshot actually changed, which on a quiet hour is none of them.
+		const listing = await readListing(automation.sources);
+		requests += listing.requests;
 		for (const sourceId of automation.sources) {
-			const live = await getPlaylist(sourceId);
-			requests++;
+			let live = listing.playlists.get(sourceId) ?? null;
+			if (!live) {
+				live = await getPlaylist(sourceId);
+				requests++;
+			}
 			// A source Spotify will not serve (deleted, unfollowed, made private)
 			// is not an error: what was ingested from it stays usable, and the
 			// automation simply stops learning anything new from it.
@@ -270,6 +277,38 @@ function message(added: number, already: number, created: boolean, truncated: bo
 	return created
 		? `Playlist created with ${added} track${added === 1 ? '' : 's'}${tail}.`
 		: `Added ${added} track${added === 1 ? '' : 's'}${tail}.`;
+}
+
+/**
+ * The sources as the account's listing shows them now, 50 playlists a request.
+ *
+ * Read live rather than from the mirror, whose rows don't say when they were
+ * last seen. Left empty when asking for each source costs no more than the
+ * whole listing would: an automation with a few sources in a large library. A
+ * source that isn't in the result (never followed, unfollowed, deleted) says
+ * nothing about whether Spotify still serves it.
+ */
+async function readListing(
+	sources: string[]
+): Promise<{ playlists: Map<string, SimplifiedPlaylist>; requests: number }> {
+	const playlists = new Map<string, SimplifiedPlaylist>();
+	const [library] = await query<{ total: number; sources: number }>(sql`
+		select count(*) as total, count(*) filter (where id = ${anyOf(sources)}) as sources
+		  from playlists where removed_at is null
+	`);
+	const pages = Math.ceil((library?.total ?? 0) / PAGE.playlists);
+	if ((library?.sources ?? 0) <= pages) return { playlists, requests: 0 };
+
+	const wanted = new Set(sources);
+	let requests = 0;
+	for (let offset = 0; playlists.size < wanted.size; offset += PAGE.playlists) {
+		const page = await getMyPlaylists(offset);
+		requests++;
+		// Spotify occasionally emits null entries in this list.
+		for (const p of page.items) if (p && wanted.has(p.id)) playlists.set(p.id, p);
+		if (!page.next) break;
+	}
+	return { playlists, requests };
 }
 
 /** The snapshot whose items are stored, or null for a playlist never ingested. */

@@ -284,7 +284,7 @@ export const seedPlaylists: Task = async (payload, helpers) => {
 
 	// snapshot_id changes whenever a playlist's contents change. Anything
 	// unchanged since the last successful item sync can be skipped entirely —
-	// this is what collapses a resync from ~425 requests to a handful.
+	// this is what collapses a resync from ~325 requests to a handful.
 	const { rows: stale } = await db.execute<{ id: string; total: number }>(sql`
 		select id, coalesce(total_tracks, 0) as total
 		  from playlists
