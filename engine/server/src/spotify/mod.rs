@@ -93,11 +93,34 @@ struct Index {
     found: HashMap<String, String>,
 }
 
+/// The download last started for each recording, by its key. Read again for
+/// each request or pass: a download moving on doesn't change the store's
+/// version, so it can't be kept with the `Index`.
+type Links = HashMap<String, Download>;
+
 /// Where one Spotify track stands.
 struct Found {
     state: TrackState,
     file: Option<String>,
     download: Option<Download>,
+}
+
+/// How many of a playlist's tracks stand where.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Counts {
+    have: usize,
+    getting: usize,
+    missing: usize,
+}
+
+impl Counts {
+    fn add(&mut self, state: TrackState) {
+        match state {
+            TrackState::Here => self.have += 1,
+            TrackState::Getting => self.getting += 1,
+            TrackState::Missing | TrackState::Local => self.missing += 1,
+        }
+    }
 }
 
 impl Spotify {
@@ -218,11 +241,9 @@ impl Spotify {
     // MARK: API
 
     pub async fn status(&self) -> Result<Status> {
-        let index = self.index().await?;
-        let mut playlists = Vec::new();
-        for p in db::all(&self.inner.store).await?.into_iter().filter(|p| p.listed || p.selected) {
-            playlists.push(self.describe(&p, &index).await?);
-        }
+        let mut rows = db::all(&self.inner.store).await?;
+        rows.retain(db::Row::shown);
+        let playlists = self.describe(&rows).await?;
         let (checked_ms, error) = lock(&self.inner.last).clone();
         let paused = self.paused();
         Ok(Status {
@@ -251,9 +272,15 @@ impl Spotify {
             return Ok(None);
         };
         let index = self.index().await?;
+        let links = self.inner.downloads.linked().await?;
         let mut tracks = Vec::new();
+        let mut counts = Counts::default();
         for t in db::tracks(store, id).await? {
-            let found = self.find(&index, &t).await?;
+            let found = self.find(&index, &links, &t).await?;
+            // One not read yet counts nothing, as in the list.
+            if row.readable() {
+                counts.add(found.state);
+            }
             tracks.push(Track {
                 spotify_id: t.id.clone(),
                 duration_sec: t.duration_sec(),
@@ -267,7 +294,16 @@ impl Spotify {
                 download: found.download.map(|d| d.id),
             });
         }
-        Ok(Some(PlaylistTracks { playlist: self.describe(&row, &index).await?, tracks }))
+        Ok(Some(PlaylistTracks { playlist: describe(&row, counts), tracks }))
+    }
+
+    /// One playlist as `status` lists it; `None` for one it doesn't, such as
+    /// a playlist added by its link that is no longer kept.
+    pub async fn listed(&self, id: &str) -> Result<Option<Playlist>> {
+        let Some(row) = db::get(&self.inner.store, id).await?.filter(db::Row::shown) else {
+            return Ok(None);
+        };
+        Ok(self.describe(&[row]).await?.pop())
     }
 
     /// Starts keeping the playlist a link (or `spotify:` URI, or id) names,
@@ -306,8 +342,8 @@ impl Spotify {
         }
         self.check_soon();
         let row = db::get(store, &id).await?.context("the playlist just added is not there")?;
-        let index = self.index().await?;
-        Ok(Ok(self.describe(&row, &index).await?))
+        let playlist = self.describe(&[row]).await?.pop().context("the playlist just added is not described")?;
+        Ok(Ok(playlist))
     }
 
     /// Starts or stops keeping a playlist; `false` for an unknown one.
@@ -331,38 +367,19 @@ impl Spotify {
         Ok(true)
     }
 
-    async fn describe(&self, p: &db::Row, index: &Index) -> Result<Playlist> {
-        let (mut have, mut getting, mut missing) = (0, 0, 0);
-        if p.readable() {
-            for t in db::tracks(&self.inner.store, &p.id).await? {
-                match self.find(index, &t).await?.state {
-                    TrackState::Here => have += 1,
-                    TrackState::Getting => getting += 1,
-                    TrackState::Missing | TrackState::Local => missing += 1,
-                }
-            }
+    /// The playlists as the apps show them, in the order given: their tracks
+    /// and downloads read once for all of them, not one by one.
+    async fn describe(&self, rows: &[db::Row]) -> Result<Vec<Playlist>> {
+        let store = &self.inner.store;
+        let index = self.index().await?;
+        let links = self.inner.downloads.linked().await?;
+        let readable: Vec<&str> = rows.iter().filter(|p| p.readable()).map(|p| p.id.as_str()).collect();
+        let mut counts: HashMap<String, Counts> = HashMap::new();
+        for (id, t) in db::tracks_to_find(store, &readable).await? {
+            let state = self.find(&index, &links, &t).await?.state;
+            counts.entry(id).or_default().add(state);
         }
-        let error = match &p.error {
-            Some(error) => Some(error.clone()),
-            None if p.linked_ms.is_none() && !p.listed => Some("It's no longer in your Spotify library.".to_owned()),
-            None => None,
-        };
-        Ok(Playlist {
-            id: p.id.clone(),
-            name: p.name.clone(),
-            owner: p.owner.clone(),
-            owned: p.owned,
-            image: p.image.clone(),
-            tracks: p.total,
-            selected: p.selected,
-            linked: p.linked_ms.is_some(),
-            file: p.file.clone(),
-            read_ms: p.read_ms,
-            have,
-            getting,
-            missing,
-            error,
-        })
+        Ok(rows.iter().map(|p| describe(p, counts.get(&p.id).copied().unwrap_or_default())).collect())
     }
 
     // MARK: Check
@@ -469,7 +486,7 @@ impl Spotify {
         Ok(index)
     }
 
-    async fn find(&self, index: &Index, t: &PlaylistTrack) -> Result<Found> {
+    async fn find(&self, index: &Index, links: &Links, t: &PlaylistTrack) -> Result<Found> {
         let here = |file: String| Found { state: TrackState::Here, file: Some(file), download: None };
         if let Some(file) = t.isrc.as_ref().and_then(|isrc| index.isrcs.get(isrc)) {
             return Ok(here(file.clone()));
@@ -488,10 +505,7 @@ impl Spotify {
         let Some(key) = t.key().filter(|_| t.id.is_some()) else {
             return Ok(Found { state: TrackState::Local, file: None, download: None });
         };
-        let download = match db::link(&self.inner.store, &key).await? {
-            Some(id) => self.inner.downloads.get(id).await?,
-            None => None,
-        };
+        let download = links.get(&key).cloned();
         let state = match &download {
             Some(d) if d.state == DownloadState::Done => {
                 match d.file.clone() {
@@ -516,6 +530,9 @@ impl Spotify {
         let store = &self.inner.store;
         self.note_changes().await?;
         let index = self.index().await?;
+        // Kept up to date with what this pass queues, so a track in two
+        // playlists is queued once.
+        let mut links = self.inner.downloads.linked().await?;
         // Asked-for playlists are seen to by a pass that gets.
         let forced = if get { std::mem::take(&mut *lock(&self.inner.force)) } else { HashSet::new() };
         let mut taken: HashSet<String> = HashSet::new();
@@ -548,10 +565,10 @@ impl Spotify {
             let mut entries = Vec::new();
             let (mut queued, mut retried) = (0, 0);
             for t in &tracks {
-                let found = self.find(&index, t).await?;
+                let found = self.find(&index, &links, t).await?;
                 match (found.state, found.file) {
                     (TrackState::Here, Some(file)) => entries.push((file, t)),
-                    (TrackState::Missing, _) if get => match self.get(t, found.download.as_ref(), &p.name, now).await {
+                    (TrackState::Missing, _) if get => match self.get(t, &mut links, &p.name, now).await {
                         Got::Queued => queued += 1,
                         Got::Retried => retried += 1,
                         Got::Nothing => {}
@@ -599,7 +616,7 @@ impl Spotify {
                         continue;
                     }
                     if let Some(key) = t.key() {
-                        if db::link(store, &key).await?.is_some() {
+                        if links.contains_key(&key) {
                             landed += 1;
                         }
                     }
@@ -621,15 +638,25 @@ impl Spotify {
     }
 
     /// Queues a missing track, or tries a failed download again once it
-    /// has rested a day (`now`: at once).
-    async fn get(&self, t: &PlaylistTrack, last: Option<&Download>, playlist: &str, now: bool) -> Got {
+    /// has rested a day (`now`: at once), and notes it in `links`.
+    async fn get(&self, t: &PlaylistTrack, links: &mut Links, playlist: &str, now: bool) -> Got {
         let downloads = &self.inner.downloads;
-        if let Some(d) = last {
+        let Some(key) = t.key() else {
+            return Got::Nothing;
+        };
+        if let Some(d) = links.get(&key) {
             match d.state {
                 DownloadState::Failed if now || now_ms() - d.updated_ms > RETRY_AFTER_MS => {
                     info!(title = %t.title, %playlist, "trying a playlist's track again");
                     return match downloads.retry(d.id).await {
-                        Ok(_) => Got::Retried,
+                        Ok(Some(download)) => {
+                            links.insert(key, download);
+                            Got::Retried
+                        }
+                        Ok(None) => {
+                            links.remove(&key);
+                            Got::Retried
+                        }
                         Err(e) => {
                             warn!(error = %e, "could not retry a download");
                             Got::Nothing
@@ -642,9 +669,6 @@ impl Spotify {
                 _ => return Got::Nothing,
             }
         }
-        let Some(key) = t.key() else {
-            return Got::Nothing;
-        };
         let Some(id) = &t.id else { return Got::Nothing };
         // As Spotify knows it, as Get Music's search finds it.
         let catalog = CatalogTrack {
@@ -660,8 +684,11 @@ impl Spotify {
         };
         match downloads.add_for(&catalog, Some(playlist)).await {
             Ok(download) => {
-                if let Err(e) = db::set_link(&self.inner.store, &key, download.id).await {
-                    warn!(error = %e, "could not link a download to its playlist track");
+                match db::set_link(&self.inner.store, &key, download.id).await {
+                    Ok(()) => {
+                        links.insert(key, download);
+                    }
+                    Err(e) => warn!(error = %e, "could not link a download to its playlist track"),
                 }
                 Got::Queued
             }
@@ -670,6 +697,31 @@ impl Spotify {
                 Got::Nothing
             }
         }
+    }
+}
+
+/// A playlist as the apps show it.
+fn describe(p: &db::Row, counts: Counts) -> Playlist {
+    let error = match &p.error {
+        Some(error) => Some(error.clone()),
+        None if p.linked_ms.is_none() && !p.listed => Some("It's no longer in your Spotify library.".to_owned()),
+        None => None,
+    };
+    Playlist {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        owner: p.owner.clone(),
+        owned: p.owned,
+        image: p.image.clone(),
+        tracks: p.total,
+        selected: p.selected,
+        linked: p.linked_ms.is_some(),
+        file: p.file.clone(),
+        read_ms: p.read_ms,
+        have: counts.have,
+        getting: counts.getting,
+        missing: counts.missing,
+        error,
     }
 }
 
@@ -701,7 +753,109 @@ fn diff(before: &[String], after: &[String]) -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
     use super::*;
+
+    /// The sync over an empty music folder, its loops not running.
+    async fn spotify(store: &Store, dir: &std::path::Path) -> Spotify {
+        let remote = Spotidata::new("http://127.0.0.1:1");
+        let push = crate::push::Push::new(store.clone());
+        let downloads =
+            crate::downloads::Service::new(store.clone(), dir.to_owned(), &dir.join("data"), push, remote.clone())
+                .await
+                .unwrap();
+        Spotify::new(store.clone(), dir.to_owned(), downloads, remote).await.unwrap()
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn a_playlist_reads_the_same_wherever_it_is_shown(_: PgPoolOptions, options: PgConnectOptions) {
+        let store = crate::store::tests::store(options).await;
+        let dir = tempfile::tempdir().unwrap();
+        db::tests::spotidata(&store).await;
+        db::tests::playlist(&store, "a", true, "s1", &["here", "queued", "gone", "here", "failed"]).await;
+        db::tests::playlist(&store, "b", true, "s1", &["queued", "new"]).await;
+        db::tests::playlist(&store, "unread", true, "s1", &["here"]).await;
+        sqlx::query("update spotidata.engine_playlists set items_snapshot = null where id = 'unread'")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        db::tests::playlist(&store, "linked", false, "s1", &["here"]).await;
+        db::add_linked(&store, "linked", "linked").await.unwrap();
+        let spotify = spotify(&store, dir.path()).await;
+
+        store.upsert("here.flac", 1, 1, &"0".repeat(64), FileState::Ready, None).await.unwrap();
+        for id in ["here", "queued", "gone", "failed"] {
+            let track = CatalogTrack {
+                id: format!("spotify:{id}"),
+                title: id.to_owned(),
+                artists: vec![],
+                album: String::new(),
+                isrc: None,
+                duration_sec: 1,
+                cover: None,
+                explicit: false,
+                in_library: None,
+            };
+            let download = spotify.inner.downloads.add_for(&track, None).await.unwrap();
+            db::set_link(&store, &track.id, download.id).await.unwrap();
+            match id {
+                "here" | "gone" => {
+                    let file = format!("{id}.flac");
+                    crate::downloads::db::done(&store, download.id, &file, "test", None).await.unwrap();
+                }
+                "failed" => crate::downloads::db::failed(&store, download.id, "no").await.unwrap(),
+                _ => {}
+            }
+        }
+
+        let playlists = spotify.status().await.unwrap().playlists;
+        let counts: Vec<_> = playlists.iter().map(|p| (p.id.as_str(), p.have, p.getting, p.missing)).collect();
+        assert_eq!(counts, [("a", 2, 1, 2), ("b", 0, 1, 1), ("unread", 0, 0, 0), ("linked", 1, 0, 0)]);
+        for p in &playlists {
+            let shown = serde_json::to_value(p).unwrap();
+            let alone = spotify.listed(&p.id).await.unwrap().unwrap();
+            assert_eq!(serde_json::to_value(alone).unwrap(), shown);
+            let opened = spotify.playlist(&p.id).await.unwrap().unwrap();
+            assert_eq!(serde_json::to_value(opened.playlist).unwrap(), shown);
+        }
+
+        // One added by its link is no longer listed once it isn't kept.
+        assert!(spotify.select("linked", false).await.unwrap());
+        assert!(spotify.listed("linked").await.unwrap().is_none());
+        // One of the account's still is.
+        assert!(spotify.select("a", true).await.unwrap() && spotify.select("a", false).await.unwrap());
+        assert!(!spotify.listed("a").await.unwrap().unwrap().selected);
+        assert!(!spotify.select("nope", true).await.unwrap());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn a_track_in_two_playlists_is_queued_once(_: PgPoolOptions, options: PgConnectOptions) {
+        let store = crate::store::tests::store(options).await;
+        let dir = tempfile::tempdir().unwrap();
+        db::tests::spotidata(&store).await;
+        for id in ["a", "b"] {
+            db::tests::playlist(&store, id, true, "s1", &["t1", "t1"]).await;
+            db::select(&store, id, id, true).await.unwrap();
+        }
+        let spotify = spotify(&store, dir.path()).await;
+        spotify.reconcile(true).await.unwrap();
+        let queued = |all: Vec<Activity>| {
+            all.into_iter().filter(|a| a.kind == ActivityKind::Queued).map(|a| a.count).collect::<Vec<_>>()
+        };
+        assert_eq!(queued(db::activity(&store, None, 10).await.unwrap()), [1]);
+        let download = spotify.inner.downloads.linked().await.unwrap().remove("spotify:t1").unwrap();
+
+        // Asked to try again: once too, and only because it failed.
+        crate::downloads::db::failed(&store, download.id, "no").await.unwrap();
+        lock(&spotify.inner.force).extend(["a".to_owned(), "b".to_owned()]);
+        spotify.reconcile(true).await.unwrap();
+        let all = db::activity(&store, None, 10).await.unwrap();
+        let retried: Vec<_> = all.iter().filter(|a| a.kind == ActivityKind::Retried).map(|a| a.count).collect();
+        assert_eq!(retried, [1]);
+        assert_eq!(queued(all), [1]);
+        assert_eq!(crate::downloads::db::list(&store).await.unwrap().len(), 1);
+    }
 
     #[test]
     fn diff_counts_recordings() {

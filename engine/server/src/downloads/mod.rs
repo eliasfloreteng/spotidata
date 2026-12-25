@@ -357,8 +357,10 @@ impl Service {
         Ok(download)
     }
 
-    pub async fn get(&self, id: i64) -> Result<Option<Download>> {
-        db::get(&self.inner.store, id).await
+    /// The download last started for each Spotify playlist's recording, by
+    /// its key (`spotify::db::PlaylistTrack::key`).
+    pub async fn linked(&self) -> Result<HashMap<String, Download>> {
+        db::linked(&self.inner.store).await
     }
 
     pub async fn retry(&self, id: i64) -> Result<Option<Download>> {

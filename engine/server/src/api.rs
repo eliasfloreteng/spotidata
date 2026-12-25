@@ -333,11 +333,8 @@ async fn select_playlist(
 ) -> Result<Response, Error> {
     Ok(if app.spotify.select(&id, selection.selected).await? {
         app.spotify
-            .status()
+            .listed(&id)
             .await?
-            .playlists
-            .into_iter()
-            .find(|p| p.id == id)
             .map_or_else(|| StatusCode::NO_CONTENT.into_response(), |playlist| Json(playlist).into_response())
     } else {
         StatusCode::NOT_FOUND.into_response()
