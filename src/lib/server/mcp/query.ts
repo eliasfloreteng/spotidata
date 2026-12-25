@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import pg, { type PoolClient } from 'pg';
+import pg, { type PoolClient, type QueryArrayConfig } from 'pg';
 import { query } from '../db/index.ts';
 import { config } from '../config.ts';
 import { connectAsMcpRole } from './pool.ts';
@@ -143,12 +143,14 @@ export async function runReadOnly(statement: string, limit: number): Promise<str
 
 		// rowMode 'array' keeps column order and survives duplicate names, which
 		// `select a.*, b.*` produces constantly.
-		const result = await client.query<unknown[]>({
+		// `queryMode` is missing from @types/pg.
+		const statementConfig: QueryArrayConfig & { queryMode: 'extended' } = {
 			text: statement,
 			rowMode: 'array',
 			types: asWritten,
 			queryMode: 'extended'
-		});
+		};
+		const result = await client.query<unknown[]>(statementConfig);
 		const elapsedMs = Math.round(performance.now() - started);
 
 		const rows = result.rows ?? [];
