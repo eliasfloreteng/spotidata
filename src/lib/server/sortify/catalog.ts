@@ -127,10 +127,12 @@ export async function listPlaylists(): Promise<CatalogPlaylist[]> {
 		       exists (select 1 from sortify_morning m where m.playlist_id = p.id) as morning
 		  from playlists p
 		  left join spotify_users u on u.id = p.owner_id
-		  left join lateral (
-		    select max(pt.added_at) as last_added -- sql-lint: internal
-		      from playlist_tracks pt where pt.playlist_id = p.id
-		  ) la on true
+		  -- Grouped once: asked per playlist, the planner walks the added_at index
+		  -- backwards through other playlists' rows to find each maximum.
+		  left join (
+		    select playlist_id, max(added_at) as last_added -- sql-lint: internal
+		      from playlist_tracks group by playlist_id
+		  ) la on la.playlist_id = p.id
 		  left join sortify_playlist_overrides o on o.playlist_id = p.id
 		 where p.removed_at is null
 		 order by la.last_added desc nulls last, p.name
