@@ -242,8 +242,10 @@ waiting at most five seconds for it and saying so if it ranked without.
 over `library_canonical` (8.8k rows) or `plays` (184k), because MVs cannot be
 parameterized by an arbitrary time range, which the range picker requires.
 The listening half is the expensive one: the overview's ~30 queries keep the
-Pi's four cores busy for about five seconds. So the overview is computed once
-per *data version* and served from memory (`src/lib/server/stats/overview.ts`).
+Pi's four cores busy for about five seconds. They run four at a time, which
+leaves the rest of the app's ten connections to page loads, Sortify's API and
+the jobs. And the overview is computed once per *data version* and served from
+memory (`src/lib/server/stats/overview.ts`).
 The version is Postgres's own count of rows written to the data tables
 (`pg_stat_user_tables`), so every write path invalidates it without announcing
 itself, and the default view is recomputed in the background once a write has
