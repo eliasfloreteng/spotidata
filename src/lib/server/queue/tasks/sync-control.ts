@@ -157,7 +157,9 @@ async function albumTracksDone(runId: number): Promise<boolean> {
 /**
  * Whether this run has written tracks since `canonicalize` began, so the derived
  * tables have to be rebuilt once more. Hydration does; so does the
- * recently-played poll, which nothing waits for, when it comes in late.
+ * recently-played poll, which nothing waits for, when it comes in late. `total`
+ * alone is not enough: a retried seedHydrate finds nothing left to do and sets it
+ * to 0 when the batches of its first attempt are already in.
  */
 async function catalogChangedSinceGrouping(runId: number): Promise<boolean> {
 	const { rows } = await db.execute(sql`
@@ -167,7 +169,7 @@ async function catalogChangedSinceGrouping(runId: number): Promise<boolean> {
 		  join sync_phases p on p.run_id = h.run_id and p.key = 'plays'
 		 where h.run_id = ${runId}
 		   and h.key = 'hydrate'
-		   and (h.total > 0 or coalesce(p.finished_at, 'infinity') > c.started_at)
+		   and (h.total > 0 or h.done > 0 or coalesce(p.finished_at, 'infinity') > c.started_at)
 	`);
 	return rows.length > 0;
 }

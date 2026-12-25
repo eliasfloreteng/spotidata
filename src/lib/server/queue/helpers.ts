@@ -86,10 +86,13 @@ export async function runLeafTask<T>(
 
 	if (justFinished) {
 		await completePhase(opts.runId, opts.phase);
+		// Not `unsafe_dedupe`: that drops this job while an earlier one is running,
+		// even if that one looked at the counters before this increment, and then
+		// nobody carries the run on. `phase:complete` is safe to run twice.
 		await helpers.addJob(
 			'phase:complete',
 			{ runId: opts.runId, phaseKey: opts.phase },
-			{ jobKey: `sync:${opts.runId}:done:${opts.phase}`, jobKeyMode: 'unsafe_dedupe' }
+			{ jobKey: `sync:${opts.runId}:done:${opts.phase}` }
 		);
 	}
 }

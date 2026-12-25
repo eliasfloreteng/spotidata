@@ -52,13 +52,6 @@ import { sortifyRadioWatch, sortifyRemind } from './sortify.ts';
  */
 const seedAlbumTracks: Task = async (payload, helpers) => {
 	const { runId } = payload as { runId: number };
-	const jobKey = `sync:${runId}:done:album_tracks`;
-
-	// A `phase:complete` from before the last albums batch may still be queued or
-	// running. Taking its key away first means no later one is dropped as its
-	// duplicate, which would leave nobody to carry the run on.
-	await db.execute(sql`select 1 from graphile_worker.remove_job(${jobKey})`);
-
 	const { rows } = await db.execute<{ total: number; done: number }>(sql`
 		update sync_phases
 		   set status = case when done >= total then 'completed' else 'running' end,
@@ -77,8 +70,7 @@ const seedAlbumTracks: Task = async (payload, helpers) => {
 	// that never comes.
 	if (done >= total) {
 		await helpers.addJob('phase:complete', { runId, phaseKey: 'album_tracks' }, {
-			jobKey,
-			jobKeyMode: 'unsafe_dedupe'
+			jobKey: `sync:${runId}:done:album_tracks`
 		});
 	}
 };
