@@ -11,7 +11,7 @@ import {
 } from '../../spotify/endpoints.ts';
 import { markTracksFetched, upsertFullAlbums } from '../../ingest/upsert-albums.ts';
 import type { SimplifiedTrack } from '../../spotify/types.ts';
-import { upsertFullArtists } from '../../ingest/upsert-artists.ts';
+import { upsertFullArtists, upsertSimplifiedArtists } from '../../ingest/upsert-artists.ts';
 import { upsertFullTracks, upsertSimplifiedTracks } from '../../ingest/upsert-tracks.ts';
 import { storeRaw } from '../../ingest/raw.ts';
 import { runLeafTask, seedBatchJobs, spotifyJob } from '../helpers.ts';
@@ -78,6 +78,16 @@ export const albumsBatch: Task = async (payload, helpers) => {
 			const found = albums.filter((a): a is NonNullable<typeof a> => a !== null);
 			if (found.length === 0) return 0;
 
+			// Every artist of the batch in ONE sorted statement first. The writes
+			// below upsert artists album by album, and two batches that share some
+			// of them would each lock part of the set and wait on the other's.
+			await upsertSimplifiedArtists(
+				found.flatMap((a) => [
+					...(a.artists ?? []),
+					...(a.tracks?.items ?? []).flatMap((t) => t.artists ?? [])
+				]),
+				tx
+			);
 			await upsertFullAlbums(found, tx);
 			await storeRaw('album', found.map((a) => ({ id: a.id, payload: a })), tx);
 
