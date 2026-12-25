@@ -2,8 +2,11 @@
  * When Sortify's own writes last changed the mirror or the eligibility rules.
  *
  * The sort engine keeps its snapshot in memory and rebuilds it when this moves
- * or when a sync has landed since (see `engine.ts`). A leaf module, imported by
- * both the writers and the engine, so neither has to import the other.
+ * or when a sync has landed since (see `engine.ts`). After a move of this alone
+ * it reads only what the playlists hold and which are eligible: a write that
+ * changes anything else it loads, such as the liked songs, must make it read
+ * those again too. A leaf module, imported by both the writers and the engine,
+ * so neither has to import the other.
  */
 let version = 0;
 let addsSinceCatalog = 0;

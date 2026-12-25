@@ -11,8 +11,8 @@ import { recordings as downloaded, sounds as heard } from '../engine/recordings.
  * Everything is built in one pass over the mirror into plain values (a
  * "snapshot") and kept in memory, because a sort page asks a dozen questions
  * of the same snapshot and the build is the expensive part. It is rebuilt when
- * Sortify's own writes move `version.ts`, when a sync has landed since, or after
- * a quarter of an hour regardless.
+ * Sortify's own writes move `version.ts` (reading only the playlists again), when
+ * a sync has landed since, or after a quarter of an hour regardless.
  *
  * The signals are what this archive knows about every song: the credited
  * artists, the original release year, the year the user first played it, and
@@ -134,19 +134,26 @@ export const DEFAULT_ENGINE: EngineOptions = { genres: true, radio: true, sound:
 
 // ------------------------------------------------------------- the data
 
-export interface LibraryData {
-	recordings: Map<string, SongFeatures>;
-	/** Liked songs, newest first. */
-	liked: Array<{ trackId: string; recording: string; likedAt: number }>;
+/** What the playlists hold and which are sorted into: all that Sortify's own writes change. */
+interface PlaylistData {
 	/** Owned playlist → its recordings in playlist order. */
 	members: Map<string, string[]>;
 	playlists: CatalogPlaylist[];
+}
+
+/** The songs themselves, which move only with a sync or time. */
+interface SongData {
+	recordings: Map<string, SongFeatures>;
+	/** Liked songs, newest first. */
+	liked: Array<{ trackId: string; recording: string; likedAt: number }>;
 	artistGenres: Map<string, string[]>;
 	/** Recording → the library recordings in its Spotify radio (`song_radio_tracks`). */
 	radios: Map<string, Set<string>>;
 	/** Recording → how its downloaded file sounds: a unit-length embedding, centred on the library's mean. */
 	sounds: Map<string, Float32Array>;
 }
+
+export type LibraryData = SongData & PlaylistData;
 
 interface RecordingRow {
 	id: string;
@@ -164,9 +171,35 @@ interface RecordingRow {
 }
 
 export async function loadLibrary(options: EngineOptions = DEFAULT_ENGINE): Promise<LibraryData> {
+	const [songs, playlists] = await Promise.all([loadSongs(options), loadPlaylists()]);
+	return { ...songs, ...playlists };
+}
+
+async function loadPlaylists(): Promise<PlaylistData> {
+	const [memberRows, playlists] = await Promise.all([
+		query<{ playlist_id: string; recording: string }>(sql`
+			select pt.playlist_id, st.canonical_track_id as recording
+			  from playlist_tracks pt
+			  join playlists p on p.id = pt.playlist_id and p.is_owned and p.removed_at is null
+			  join spotify_tracks st on st.id = pt.track_id
+			 where st.canonical_track_id is not null
+			 order by pt.playlist_id, pt.position
+		`),
+		eligiblePlaylists()
+	]);
+	const members = new Map<string, string[]>();
+	for (const m of memberRows) {
+		const list = members.get(m.playlist_id) ?? [];
+		list.push(m.recording);
+		members.set(m.playlist_id, list);
+	}
+	return { members, playlists };
+}
+
+async function loadSongs(options: EngineOptions): Promise<SongData> {
 	// Tempo and sound only where Deckhand has the file and analysed it (engine/recordings.ts).
 	const [rec, soundsView] = await Promise.all([downloaded(), heard()]);
-	const [recordingRows, artistRows, likedRows, memberRows, playlists, radioRows, soundRows] = await Promise.all([
+	const [recordingRows, artistRows, likedRows, radioRows, soundRows] = await Promise.all([
 		query<RecordingRow>(sql`
 			select ct.id,
 			       spotidata.sortify_song_key(ct.title, ct.id, ct.primary_artist_id) as song,
@@ -204,27 +237,32 @@ export async function loadLibrary(options: EngineOptions = DEFAULT_ENGINE): Prom
 			 where s.removed_at is null and st.canonical_track_id is not null
 			 order by s.added_at desc, s.track_id
 		`),
-		query<{ playlist_id: string; recording: string }>(sql`
-			select pt.playlist_id, st.canonical_track_id as recording
-			  from playlist_tracks pt
-			  join playlists p on p.id = pt.playlist_id and p.is_owned and p.removed_at is null
-			  join spotify_tracks st on st.id = pt.track_id
-			 where st.canonical_track_id is not null
-			 order by pt.playlist_id, pt.position
-		`),
-		eligiblePlaylists(),
 		// A radio is fetched for one Spotify copy of a recording; its tracks are
-		// matched to the library by Spotify id, else by ISRC.
+		// matched to the library by Spotify id, else by ISRC where the catalog has
+		// no recording for that id. Most rows match neither, so they are dropped by
+		// joining the library's few tracks first (`linked`), before anything is
+		// looked up in the whole catalog.
 		options.radio
 			? query<{ seed: string; recording: string }>(sql`
-				select distinct st.canonical_track_id as seed, coalesce(rt.canonical_track_id, ct.id) as recording
-				  from song_radio_tracks srt
-				  join spotify_tracks st on st.id = srt.seed_track_id
-				  left join spotify_tracks rt on rt.id = srt.track_id
-				  left join canonical_tracks ct on rt.canonical_track_id is null and ct.isrc = srt.isrc
-				 where st.canonical_track_id in (select canonical_track_id from library_canonical)
-				   and coalesce(rt.canonical_track_id, ct.id) in (select canonical_track_id from library_canonical)
-				   and coalesce(rt.canonical_track_id, ct.id) <> st.canonical_track_id
+				with lib as materialized (
+				  select st.id, st.canonical_track_id as recording
+				    from library_canonical lc
+				    join spotify_tracks st on st.canonical_track_id = lc.canonical_track_id
+				), linked as materialized (
+				  select srt.seed_track_id, srt.track_id, t.recording as by_id, ct.id as by_isrc
+				    from song_radio_tracks srt
+				    left join lib t on t.id = srt.track_id
+				    left join (canonical_tracks ct join library_canonical lc on lc.canonical_track_id = ct.id)
+				      on ct.isrc = srt.isrc
+				   where t.id is not null or ct.id is not null
+				)
+				select distinct s.recording as seed, coalesce(l.by_id, l.by_isrc) as recording
+				  from linked l
+				  join lib s on s.id = l.seed_track_id
+				 where coalesce(l.by_id, l.by_isrc) <> s.recording
+				   and (l.by_id is not null or not exists (
+				     select 1 from spotify_tracks rt
+				      where rt.id = l.track_id and rt.canonical_track_id is not null))
 			`)
 			: Promise.resolve([]),
 		options.sound
@@ -282,13 +320,6 @@ export async function loadLibrary(options: EngineOptions = DEFAULT_ENGINE): Prom
 		});
 	}
 
-	const members = new Map<string, string[]>();
-	for (const m of memberRows) {
-		const list = members.get(m.playlist_id) ?? [];
-		list.push(m.recording);
-		members.set(m.playlist_id, list);
-	}
-
 	const radios = new Map<string, Set<string>>();
 	for (const r of radioRows) {
 		const set = radios.get(r.seed) ?? new Set<string>();
@@ -299,8 +330,6 @@ export async function loadLibrary(options: EngineOptions = DEFAULT_ENGINE): Prom
 	return {
 		recordings,
 		liked: likedRows.map((l) => ({ trackId: l.track_id, recording: l.recording, likedAt: l.liked_at })),
-		members,
-		playlists,
 		artistGenres,
 		radios,
 		sounds: centreSounds(new Map(soundRows.map((r) => [r.id, Float32Array.from(r.embedding)])))
@@ -658,33 +687,66 @@ export function buildSnapshot({ data, holdOut }: BuildInput): Snapshot {
 // ------------------------------------------------------------- caching
 
 const MAX_AGE_MS = 15 * 60_000;
-let cached: { snapshot: Snapshot; key: string } | null = null;
-let building: Promise<Snapshot> | null = null;
+let cached: { snapshot: Snapshot; key: string; songs: Songs } | null = null;
+/** The build started last, with the key it was read under. */
+let building: { key: string; snapshot: Promise<Snapshot> } | null = null;
+
+/**
+ * The songs are most of a load and Sortify's own writes don't change them, so
+ * they outlive the snapshot: a rebuild after a write reads only the playlists.
+ */
+interface Songs {
+	key: string;
+	loadedAt: number;
+	data: Promise<SongData>;
+}
+let songs: Songs | null = null;
 
 /** Moves when a sync lands or the liked songs change behind Sortify's back. */
 async function mirrorKey(): Promise<string> {
 	const rows = await query<{ key: string }>(sql`
 		select concat_ws('|',
 		  (select max(finished_at)::text from sync_runs),
-		  (select count(*) from saved_tracks where removed_at is null),
-		  ${currentVersion()}::text) as key
+		  (select count(*) from saved_tracks where removed_at is null)) as key
 	`);
 	return rows[0]?.key ?? '';
 }
 
+const isFresh = (s: Songs) => Date.now() - s.loadedAt < MAX_AGE_MS;
+
+function songsAt(key: string): Songs {
+	if (songs?.key === key && isFresh(songs)) return songs;
+	const loading: Songs = { key, loadedAt: Date.now(), data: loadSongs(DEFAULT_ENGINE) };
+	songs = loading;
+	loading.data.catch(() => {
+		if (songs === loading) songs = null;
+	});
+	return loading;
+}
+
 export async function getSnapshot(): Promise<Snapshot> {
-	const key = await mirrorKey();
-	if (cached && cached.key === key && Date.now() - cached.snapshot.builtAt < MAX_AGE_MS) {
-		return cached.snapshot;
+	// Taken before anything is read, so a write during the build moves past it.
+	const version = currentVersion();
+	const mirror = await mirrorKey();
+	const key = `${mirror}|${version}`;
+	if (cached && cached.key === key && isFresh(cached.songs)) return cached.snapshot;
+	// Joined only under the same key: a build that began before Sortify's own
+	// write may have read the playlists without it.
+	if (building?.key === key) return building.snapshot;
+	const from = songsAt(mirror);
+	const build = {
+		key,
+		snapshot: Promise.all([from.data, loadPlaylists()]).then(([loaded, playlists]) =>
+			buildSnapshot({ data: { ...loaded, ...playlists } })
+		)
+	};
+	building = build;
+	try {
+		const snapshot = await build.snapshot;
+		// One that a newer build has overtaken is for its own callers only.
+		if (building === build) cached = { snapshot, key, songs: from };
+		return snapshot;
+	} finally {
+		if (building === build) building = null;
 	}
-	building ??= (async () => {
-		try {
-			const snapshot = buildSnapshot({ data: await loadLibrary() });
-			cached = { snapshot, key };
-			return snapshot;
-		} finally {
-			building = null;
-		}
-	})();
-	return building;
 }
