@@ -5,6 +5,9 @@
 -- is the playlist the fresh tracks are sent to (discover_fresh_batches), and
 -- Sortify's radio queue (sortify_radio) and the morning mix (sortify_morning):
 -- songs there are only being tried out or listened through.
+--
+-- Computed from scratch, but only the rows that differ are written; the lock
+-- and the EXCEPTs are explained in 030_refresh_canonical.sql.
 
 CREATE OR REPLACE FUNCTION spotidata.refresh_library()
 RETURNS TABLE (tracks bigint, canonical bigint) LANGUAGE plpgsql AS $$
@@ -12,6 +15,8 @@ DECLARE
   n_tracks bigint;
   n_canon bigint;
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('spotidata.refresh_library', 0));
+
   CREATE TEMP TABLE _lib ON COMMIT DROP AS
   WITH liked AS (
     SELECT track_id, added_at
@@ -59,6 +64,9 @@ BEGIN
     (track_id, via_liked, via_owned_playlist, liked_at, first_added_at, owned_playlist_count)
   SELECT track_id, via_liked, via_owned_playlist, liked_at, first_added_at, owned_playlist_count
   FROM _lib
+  EXCEPT
+  SELECT track_id, via_liked, via_owned_playlist, liked_at, first_added_at, owned_playlist_count
+  FROM library_tracks
   ON CONFLICT (track_id) DO UPDATE SET
     via_liked = excluded.via_liked,
     via_owned_playlist = excluded.via_owned_playlist,
@@ -97,6 +105,11 @@ BEGIN
          copy_count_in_library, owned_playlist_count, duration_ms,
          primary_artist_id, primary_album_id, explicit
   FROM _libc
+  EXCEPT
+  SELECT canonical_track_id, first_added_at, latest_added_at, liked,
+         copy_count_in_library, owned_playlist_count, duration_ms,
+         primary_artist_id, primary_album_id, explicit
+  FROM library_canonical
   ON CONFLICT (canonical_track_id) DO UPDATE SET
     first_added_at = excluded.first_added_at,
     latest_added_at = excluded.latest_added_at,

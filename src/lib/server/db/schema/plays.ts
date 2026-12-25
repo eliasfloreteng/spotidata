@@ -180,6 +180,7 @@ export const canonicalPlayStats = table(
 		msPlayed: bigint({ mode: 'number' }).notNull().default(0),
 		firstPlayedAt: ts(),
 		lastPlayedAt: ts(),
+		/** When the row last changed: a rebuild that finds it right leaves it alone. */
 		refreshedAt: tsNow()
 	},
 	(t) => [

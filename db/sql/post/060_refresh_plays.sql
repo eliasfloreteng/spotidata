@@ -107,7 +107,9 @@ BEGIN
 END $$;
 
 /*
- * Rebuilds canonical_play_stats.
+ * Rebuilds canonical_play_stats: computed from scratch, but only the rows that
+ * differ are written; the lock and the EXCEPT are explained in
+ * 030_refresh_canonical.sql.
  *
  * The rollup exists so a list page can order 8.8k recordings by play count
  * without grouping 167k events per request. Anything the range picker touches
@@ -129,6 +131,8 @@ DECLARE
   n_rec bigint;
   n_events bigint;
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('spotidata.refresh_play_stats', 0));
+
   CREATE TEMP TABLE _cps ON COMMIT DROP AS
   SELECT st.canonical_track_id                                   AS canonical_track_id,
          count(*)::int                                           AS plays,
@@ -154,9 +158,16 @@ BEGIN
   INSERT INTO canonical_play_stats
     (canonical_track_id, plays, completed_plays, skips, ms_played,
      first_played_at, last_played_at, refreshed_at)
-  SELECT canonical_track_id, plays, completed_plays, skips, ms_played,
-         first_played_at, last_played_at, now()
-  FROM _cps
+  SELECT changed.*, now()
+  FROM (
+    SELECT canonical_track_id, plays, completed_plays, skips, ms_played,
+           first_played_at, last_played_at
+    FROM _cps
+    EXCEPT
+    SELECT canonical_track_id, plays, completed_plays, skips, ms_played,
+           first_played_at, last_played_at
+    FROM canonical_play_stats
+  ) changed
   ON CONFLICT (canonical_track_id) DO UPDATE SET
     plays = excluded.plays,
     completed_plays = excluded.completed_plays,

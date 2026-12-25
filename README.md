@@ -71,7 +71,8 @@ exception.
 a recording — this library has 10,809 library tracks across 8,828 recordings.
 The table holds zero user data and is rebuilt idempotently by
 `spotidata.refresh_canonical_tracks()`; anything user-authored keys on
-`spotify_tracks.id` so a regrouping can never orphan it.
+`spotify_tracks.id` so a regrouping can never orphan it. A rebuild computes
+everything from scratch but writes only the rows that came out different.
 
 ![A track page listing eleven Spotify ids that share one ISRC](docs/screenshots/track-page.png)
 
