@@ -1,3 +1,4 @@
+import { getColumns, sql, type SQL, type Table } from 'drizzle-orm';
 import { db, type Db } from '../db/index.ts';
 import { chunk } from '../spotify/endpoints.ts';
 
@@ -44,6 +45,21 @@ export function dedupeBy<T>(rows: T[], key: (row: T) => string): T[] {
 	const byKey = new Map<string, T>();
 	for (const row of rows) byKey.set(key(row), row);
 	return [...byKey.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, row]) => row);
+}
+
+/**
+ * The `setWhere` of an upsert that leaves a row alone when `set` would store
+ * what is already there. An identical update still writes a new row version,
+ * and counts as a change to whoever watches the table (`stats/version.ts`).
+ *
+ * It compares the values as they would be stored, so a `coalesce` that keeps
+ * the old value is no change. Leave bookkeeping such as `updated_at` out of
+ * `set` here: it always differs.
+ */
+export function wouldChange(table: Table, set: Record<string, SQL>): SQL {
+	const columns = getColumns(table);
+	const stored = Object.keys(set).map((key) => sql`${columns[key]}`);
+	return sql`(${sql.join(stored, sql`, `)}) is distinct from (${sql.join(Object.values(set), sql`, `)})`;
 }
 
 /** Runs `fn` on the caller's executor, or in a transaction of its own. */

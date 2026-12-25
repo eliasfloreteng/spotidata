@@ -3,7 +3,6 @@ import { db } from '../db/index.ts';
 import { notIn } from '../db/arrays.ts';
 import { ensureEntity } from '../ingest/ensure.ts';
 import { ingestPlaylist } from '../ingest/playlist-fetch.ts';
-import { storeRaw } from '../ingest/raw.ts';
 import { upsertPlaylists } from '../ingest/upsert-playlists.ts';
 import { getMe } from '../ingest/upsert-users.ts';
 import { getMyPlaylists, getPlaylist, PAGE } from '../spotify/endpoints.ts';
@@ -25,7 +24,9 @@ import type { SimplifiedPlaylist } from '../spotify/types.ts';
  * account's listing (one request per 50 playlists, which also refreshes every
  * playlist's snapshot), one request for each kept playlist the account does not
  * list (one kept by its link), and the item pages only of the kept ones whose
- * snapshot moved. A quiet check is a handful of requests.
+ * snapshot moved. A quiet check is a handful of requests and writes no rows, so
+ * it doesn't make the overview recompute (`stats/version.ts`). The listing's raw
+ * payloads are left to the sync, which stores the same ones twice a day.
  */
 
 export type Checked = 'unchanged' | 'read' | 'gone';
@@ -45,7 +46,6 @@ export async function checkPlaylists(ids: string[], force: string[] = []): Promi
 		const items = page.items.filter((p): p is SimplifiedPlaylist => p !== null);
 		if (items.length > 0) {
 			await upsertPlaylists(items, me.id);
-			await storeRaw('playlist', items.map((p) => ({ id: p.id, payload: p })));
 			for (const p of items) listed.set(p.id, p);
 		}
 		if (!page.next || page.items.length === 0) break;

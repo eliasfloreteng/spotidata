@@ -3,37 +3,41 @@ import { db } from '../db/index.ts';
 import { spotifyUsers } from '../db/schema/index.ts';
 import { me as fetchMe } from '../spotify/endpoints.ts';
 import type { PublicUser, PrivateUser } from '../spotify/types.ts';
+import { chunkRows, dedupeBy, wouldChange } from './_bulk.ts';
 
 /**
- * Upserts a playlist owner or collaborator. These arrive as *public* user
- * objects with almost nothing on them, so this must never clobber the richer
- * columns that only `/me` supplies.
+ * Upserts playlist owners. These arrive as *public* user objects with almost
+ * nothing on them, so this must never clobber the richer columns that only
+ * `/me` supplies. An owner who is already stored as sent is not written.
  */
-export async function upsertPublicUser(user: PublicUser): Promise<void> {
-	await db
-		.insert(spotifyUsers)
-		.values({
-			id: user.id,
-			displayName: user.display_name,
-			href: user.href,
-			uri: user.uri,
-			externalUrls: user.external_urls ?? {},
-			followersTotal: user.followers?.total ?? null,
-			fetchedAt: new Date()
-		})
-		.onConflictDoUpdate({
-			target: spotifyUsers.id,
-			set: {
-				// COALESCE keeps an existing display name if this payload omits it.
-				displayName: sql`coalesce(excluded.display_name, ${spotifyUsers.displayName})`,
-				href: sql`coalesce(excluded.href, ${spotifyUsers.href})`,
-				uri: sql`coalesce(excluded.uri, ${spotifyUsers.uri})`,
-				externalUrls: sql`excluded.external_urls`,
-				followersTotal: sql`coalesce(excluded.followers_total, ${spotifyUsers.followersTotal})`,
-				fetchedAt: sql`now()`,
-				updatedAt: sql`now()`
-			}
-		});
+export async function upsertPublicUsers(users: PublicUser[]): Promise<void> {
+	const rows = dedupeBy(users, (u) => u.id).map((user) => ({
+		id: user.id,
+		displayName: user.display_name,
+		href: user.href,
+		uri: user.uri,
+		externalUrls: user.external_urls ?? {},
+		followersTotal: user.followers?.total ?? null,
+		fetchedAt: new Date()
+	}));
+	const set = {
+		// COALESCE keeps an existing display name if this payload omits it.
+		displayName: sql`coalesce(excluded.display_name, ${spotifyUsers.displayName})`,
+		href: sql`coalesce(excluded.href, ${spotifyUsers.href})`,
+		uri: sql`coalesce(excluded.uri, ${spotifyUsers.uri})`,
+		externalUrls: sql`excluded.external_urls`,
+		followersTotal: sql`coalesce(excluded.followers_total, ${spotifyUsers.followersTotal})`
+	};
+	for (const part of chunkRows(rows)) {
+		await db
+			.insert(spotifyUsers)
+			.values(part)
+			.onConflictDoUpdate({
+				target: spotifyUsers.id,
+				set: { ...set, fetchedAt: sql`now()`, updatedAt: sql`now()` },
+				setWhere: wouldChange(spotifyUsers, set)
+			});
+	}
 }
 
 /** Fetches /me and marks that row as the account this instance belongs to. */
