@@ -69,13 +69,18 @@ const MEMBERSHIP = sql`
 	   group by 1
 	)`;
 
-/** The owned playlists holding one recording, looked up on its own; NULL for none. */
+/**
+ * The owned playlists holding one recording, looked up on its own; NULL for none.
+ * Each `offset 0` holds the planner to index lookups from the recording's copies
+ * to their playlists: without table statistics (a database just restored) it
+ * would read every owned playlist once per track instead.
+ */
 const playlistsHolding = (recording: string) => sql`(
 	select array_agg(distinct pt.playlist_id order by pt.playlist_id)
-	  from spotify_tracks same
-	  join playlist_tracks pt on pt.track_id = same.id
-	  join playlists p on p.id = pt.playlist_id and p.is_owned and p.removed_at is null
-	 where same.canonical_track_id = ${sql.raw(recording)})`;
+	  from (select id from spotify_tracks where canonical_track_id = ${sql.raw(recording)} offset 0) same
+	  cross join lateral (select playlist_id from playlist_tracks where track_id = same.id offset 0) pt
+	 where exists (select 1 from playlists p
+	                where p.id = pt.playlist_id and p.is_owned and p.removed_at is null offset 0))`;
 
 /** Up to about this many tracks, looking memberships up one by one reads less than grouping them all. */
 const FEW = 1000;
