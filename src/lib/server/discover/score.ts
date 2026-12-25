@@ -50,6 +50,10 @@ export const scoreOf = (overlap: SQL, matched: SQL, fresh: SQL) =>
  * one such year, so the overlap with the songs of any span of years is a sum
  * over it, which is what lets the page match against "my songs since 2024"
  * without resolving every track again (`list.ts`).
+ *
+ * The recordings are counted per playlist and year first and the totals summed
+ * from those, so they are read once: looking a playlist's years up per playlist
+ * reads every playlist's recordings again for each one.
  */
 async function rescore(where: SQL): Promise<void> {
 	const { 'ui.timezone': timezone } = await loadSettings();
@@ -59,24 +63,23 @@ async function rescore(where: SQL): Promise<void> {
 		    from discovered_playlist_tracks dpt
 		    ${RECORDING_JOINS}
 		   where ${where}
-		), marked as (
-		  select r.playlist_id, r.rec,
+		), by_year as (
+		  select r.playlist_id,
+		         lc.canonical_track_id is not null as owned,
 		         extract(year from lc.first_added_at at time zone ${timezone})::int as year,
-		         lc.canonical_track_id is not null as owned
+		         count(*) as n
 		    from recs r
 		    left join library_canonical lc on lc.canonical_track_id = r.rec
+		   group by 1, 2, 3
 		), counts as (
-		  select m.playlist_id,
-		         count(*)::int as matched,
-		         (count(*) filter (where m.owned))::int as overlap,
+		  select playlist_id,
+		         sum(n)::int as matched,
+		         coalesce(sum(n) filter (where owned), 0)::int as overlap,
 		         coalesce(
-		           (select jsonb_object_agg(y.year, y.n)
-		              from (select year, count(*) as n from marked m2
-		                     where m2.playlist_id = m.playlist_id and m2.owned and m2.year is not null
-		                     group by year) y),
+		           jsonb_object_agg(year, n) filter (where owned and year is not null),
 		           '{}'::jsonb) as years
-		    from marked m
-		   group by m.playlist_id
+		    from by_year
+		   group by playlist_id
 		)
 		update discovered_playlists d
 		   set matched = c.matched,
