@@ -8,6 +8,41 @@ type OverviewSettings = Pick<Settings, 'ui.timezone' | 'ui.weekStart'>;
 export type Overview = Awaited<ReturnType<typeof compute>>;
 
 /**
+ * How many of the overview's queries run at a time. The app's pool has ten
+ * connections, and page loads, Sortify's API and most jobs share them: all 31
+ * at once took every one, and whatever came next waited behind the lot. The
+ * queries are bound by the CPU, so four keep the Pi's four cores as busy.
+ */
+const AT_ONCE = 4;
+
+/**
+ * `Promise.all` over functions, with at most `limit` of them running. Like it,
+ * the first failure rejects the whole; the functions not yet started then
+ * never are.
+ */
+async function limited<T extends readonly unknown[]>(
+	limit: number,
+	tasks: readonly [...{ [K in keyof T]: () => Promise<T[K]> }]
+): Promise<T> {
+	const results: unknown[] = new Array(tasks.length);
+	let next = 0;
+	let failed = false;
+	const lane = async () => {
+		while (!failed && next < tasks.length) {
+			const i = next++;
+			try {
+				results[i] = await tasks[i]();
+			} catch (err) {
+				failed = true;
+				throw err;
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: limit }, lane));
+	return results as unknown as T;
+}
+
+/**
  * The overview: what was saved and what was played, over one window.
  *
  * The range picks saves by when they were first added and plays by when they
@@ -21,7 +56,8 @@ async function compute(url: URL, settings: OverviewSettings) {
 	const range = await resolveRange(url, settings['ui.timezone'], 'both');
 
 	// Every query is a GROUP BY over tables that sit in shared buffers (~9k
-	// library rows, ~180k plays), so the whole page is one parallel round.
+	// library rows, ~180k plays) and none needs another's answer, so they all
+	// go in one list, `AT_ONCE` at a time.
 	const [
 		library,
 		listening,
@@ -54,40 +90,40 @@ async function compute(url: URL, settings: OverviewSettings) {
 		listenStreaks,
 		recentAdds,
 		recentPlays
-	] = await Promise.all([
-		q.totals(range),
-		p.listeningTotals(range),
-		p.savedVsHeard(range),
-		p.coverage(),
-		q.additionsByDay(range),
-		p.minutesByDay(range),
-		q.growth(range),
-		p.listeningByMonth(range),
+	] = await limited(AT_ONCE, [
+		() => q.totals(range),
+		() => p.listeningTotals(range),
+		() => p.savedVsHeard(range),
+		() => p.coverage(),
+		() => q.additionsByDay(range),
+		() => p.minutesByDay(range),
+		() => q.growth(range),
+		() => p.listeningByMonth(range),
 		// Ten places per year. The union across years is what becomes lines and it
 		// runs well past the palette, so the chart cycles hues across dash passes.
-		q.topArtistsByYear(range, 10),
-		p.topArtistsByYearPlayed(range, 10),
-		q.topArtists(range, 15),
-		p.topPlayedArtists(range, 15),
-		p.topPlayedTracks(range, { limit: 15 }),
-		p.topPlayedTracks(range, { limit: 15, inLibrary: false }),
-		p.topPlayedAlbums(range, 12),
-		q.albumCompletion(range, { limit: 12, orderBy: 'saved', minTracks: 1 }),
-		q.albumCompletion(range, { limit: 12, orderBy: 'pct' }),
-		q.topLabels(range, 10),
-		q.topPlaylists(range, 10),
-		q.newVsDeepening(range),
-		p.discoveryVsRepeat(range),
-		q.discoveryLag(range),
-		q.releaseYears(range),
-		q.trackDurations(range),
-		p.deviceShare(range),
-		p.countryShare(range),
-		p.endReasons(range),
-		q.streaks(range),
-		p.listeningStreaks(range),
-		q.recentAdditions(range, 12),
-		p.playLog(range, { limit: 12, offset: 0, withTotal: false })
+		() => q.topArtistsByYear(range, 10),
+		() => p.topArtistsByYearPlayed(range, 10),
+		() => q.topArtists(range, 15),
+		() => p.topPlayedArtists(range, 15),
+		() => p.topPlayedTracks(range, { limit: 15 }),
+		() => p.topPlayedTracks(range, { limit: 15, inLibrary: false }),
+		() => p.topPlayedAlbums(range, 12),
+		() => q.albumCompletion(range, { limit: 12, orderBy: 'saved', minTracks: 1 }),
+		() => q.albumCompletion(range, { limit: 12, orderBy: 'pct' }),
+		() => q.topLabels(range, 10),
+		() => q.topPlaylists(range, 10),
+		() => q.newVsDeepening(range),
+		() => p.discoveryVsRepeat(range),
+		() => q.discoveryLag(range),
+		() => q.releaseYears(range),
+		() => q.trackDurations(range),
+		() => p.deviceShare(range),
+		() => p.countryShare(range),
+		() => p.endReasons(range),
+		() => q.streaks(range),
+		() => p.listeningStreaks(range),
+		() => q.recentAdditions(range, 12),
+		() => p.playLog(range, { limit: 12, offset: 0, withTotal: false })
 	]);
 
 	return {
