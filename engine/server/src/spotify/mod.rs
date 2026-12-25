@@ -166,10 +166,9 @@ impl Spotify {
                 if let Err(e) = this.reconcile(asked || !paused).await {
                     warn!(error = %e, "could not keep the Spotify playlists");
                 }
-                let wait = this.until_check();
                 tokio::select! {
                     () = this.inner.wake.notified() => {}
-                    () = tokio::time::sleep(wait) => {}
+                    () = tokio::time::sleep(this.until_pass()) => {}
                 }
             }
         });
@@ -205,6 +204,16 @@ impl Spotify {
     /// How long until the next check is due; zero when it is.
     fn until_check(&self) -> Duration {
         lock(&self.inner.last_check).map_or(Duration::ZERO, |last| CHECK_EVERY.saturating_sub(last.elapsed()))
+    }
+
+    /// How long until the loop looks again by itself. Paused, a check that is
+    /// due stays due, so waiting for it would be no wait at all.
+    fn until_pass(&self) -> Duration {
+        if self.paused() {
+            CHECK_EVERY
+        } else {
+            self.until_check()
+        }
     }
 
     /// Pauses or resumes the checks every ten minutes.
@@ -855,6 +864,20 @@ mod tests {
         assert_eq!(retried, [1]);
         assert_eq!(queued(all), [1]);
         assert_eq!(crate::downloads::db::list(&store).await.unwrap().len(), 1);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn paused_it_waits_though_a_check_is_due(_: PgPoolOptions, options: PgConnectOptions) {
+        let store = crate::store::tests::store(options).await;
+        let dir = tempfile::tempdir().unwrap();
+        let spotify = spotify(&store, dir.path()).await;
+        // Never checked, as after a restart: due now.
+        assert_eq!(spotify.until_pass(), Duration::ZERO);
+        spotify.set_paused(true).await.unwrap();
+        assert_eq!(spotify.until_pass(), CHECK_EVERY);
+        // Resumed, the overdue check runs at once.
+        spotify.set_paused(false).await.unwrap();
+        assert_eq!(spotify.until_pass(), Duration::ZERO);
     }
 
     #[test]
