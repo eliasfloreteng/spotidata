@@ -36,6 +36,7 @@ const NEXT: Partial<Record<PhaseKey, { task: string; opens: PhaseKey }>> = {
 	plays_resolve: { task: 'sync:canonicalize', opens: 'canonicalize' },
 	canonicalize: { task: 'sync:derive', opens: 'derive' },
 	derive: { task: 'sync:seed-hydrate', opens: 'hydrate' },
+	// Straight to `sync:finalize` when hydration had nothing to do.
 	hydrate: { task: 'sync:canonicalize-final', opens: 'finalize' }
 };
 
@@ -112,6 +113,11 @@ export const phaseComplete: Task = async (payload) => {
 		if ((rows[0]?.pending ?? 0) > 0) return;
 	}
 
+	const task =
+		phaseKey === 'hydrate' && !(await catalogChangedSinceGrouping(runId))
+			? 'sync:finalize'
+			: next.task;
+
 	// `started_at` marks the next phase as handed over. It commits together with
 	// the job, so a second `phase:complete` finds it set and stops, and a crash
 	// in between leaves neither.
@@ -128,8 +134,8 @@ export const phaseComplete: Task = async (payload) => {
 
 		await tx.execute(sql`
 			select graphile_worker.add_job(
-				${next.task}, ${JSON.stringify({ runId })}::json,
-				job_key => ${`sync:${runId}:${next.task}`}, job_key_mode => 'unsafe_dedupe')
+				${task}, ${JSON.stringify({ runId })}::json,
+				job_key => ${`sync:${runId}:${task.replace('sync:', '')}`}, job_key_mode => 'unsafe_dedupe')
 		`);
 	});
 };
@@ -144,6 +150,24 @@ async function albumTracksDone(runId: number): Promise<boolean> {
 		   and a.key = 'albums'
 		   and a.status in ('completed','skipped','failed')
 		   and t.done >= t.total
+	`);
+	return rows.length > 0;
+}
+
+/**
+ * Whether this run has written tracks since `canonicalize` began, so the derived
+ * tables have to be rebuilt once more. Hydration does; so does the
+ * recently-played poll, which nothing waits for, when it comes in late.
+ */
+async function catalogChangedSinceGrouping(runId: number): Promise<boolean> {
+	const { rows } = await db.execute(sql`
+		select 1
+		  from sync_phases h
+		  join sync_phases c on c.run_id = h.run_id and c.key = 'canonicalize'
+		  join sync_phases p on p.run_id = h.run_id and p.key = 'plays'
+		 where h.run_id = ${runId}
+		   and h.key = 'hydrate'
+		   and (h.total > 0 or coalesce(p.finished_at, 'infinity') > c.started_at)
 	`);
 	return rows.length > 0;
 }
