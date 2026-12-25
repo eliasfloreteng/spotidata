@@ -1,5 +1,7 @@
 //! The download queue, in `deckhand.downloads`.
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use deckhand_model::downloads::{Attempt, CatalogTrack, Download, State};
@@ -128,6 +130,24 @@ pub async fn get(store: &Store, id: i64) -> Result<Option<Download>> {
         .fetch_optional(store.pool())
         .await?;
     Ok(record.map(Download::from))
+}
+
+/// Every download a playlist's recording is linked to, by the recording's key.
+pub async fn linked(store: &Store) -> Result<HashMap<String, Download>> {
+    #[derive(sqlx::FromRow)]
+    struct Linked {
+        key: String,
+        #[sqlx(flatten)]
+        download: Record,
+    }
+    let rows: Vec<Linked> = sqlx::query_as(concat!(
+        "select key, ",
+        columns!(),
+        " from spotify_links join downloads on downloads.id = spotify_links.download"
+    ))
+    .fetch_all(store.pool())
+    .await?;
+    Ok(rows.into_iter().map(|l| (l.key, l.download.into())).collect())
 }
 
 /// The active download of a catalog track, if there is one.

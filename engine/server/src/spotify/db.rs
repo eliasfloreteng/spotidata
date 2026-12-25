@@ -42,6 +42,11 @@ impl Row {
     pub fn readable(&self) -> bool {
         self.items_snapshot.is_some()
     }
+
+    /// Whether the apps list it: the account does, or it is kept.
+    pub fn shown(&self) -> bool {
+        self.listed || self.selected
+    }
 }
 
 /// A playlist as the views and the engine's table join it.
@@ -202,6 +207,43 @@ pub async fn tracks(store: &Store, id: &str) -> Result<Vec<PlaylistTrack>> {
         .collect())
 }
 
+/// The tracks of several playlists at once, each with its playlist's id, in
+/// no order: only what finds them in the folder. The album, the length and
+/// the cover are left blank, as looking up a cover for each track of every
+/// playlist takes as long as all the rest.
+pub async fn tracks_to_find(store: &Store, playlists: &[&str]) -> Result<Vec<(String, PlaylistTrack)>> {
+    #[derive(sqlx::FromRow)]
+    struct Item {
+        playlist_id: String,
+        track_id: Option<String>,
+        title: String,
+        artists: Vec<String>,
+        isrc: Option<String>,
+    }
+    let rows: Vec<Item> = sqlx::query_as(
+        "select playlist_id, track_id, title, artists, isrc
+         from spotidata.engine_playlist_tracks where playlist_id = any($1)",
+    )
+    .bind(playlists)
+    .fetch_all(store.pool())
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|t| {
+            let track = PlaylistTrack {
+                id: t.track_id,
+                title: t.title,
+                artists: t.artists,
+                album: String::new(),
+                isrc: t.isrc,
+                duration_ms: 0,
+                cover: None,
+            };
+            (t.playlist_id, track)
+        })
+        .collect())
+}
+
 /// What the engine compared last: the tracks at a snapshot, and its name then.
 pub async fn set_seen(store: &Store, id: &str, name: &str, snapshot: &str, tracks: &[String]) -> Result<()> {
     sqlx::query(
@@ -256,14 +298,8 @@ pub async fn set_found(store: &Store, key: &str, file: &str) -> Result<()> {
     Ok(())
 }
 
-/// The download last started for a recording.
-pub async fn link(store: &Store, key: &str) -> Result<Option<i64>> {
-    Ok(sqlx::query_scalar("select download from spotify_links where key = $1")
-        .bind(key)
-        .fetch_optional(store.pool())
-        .await?)
-}
-
+/// Links a recording to the download last started for it
+/// (`downloads::db::linked` reads them).
 pub async fn set_link(store: &Store, key: &str, download: i64) -> Result<()> {
     sqlx::query("insert into spotify_links(key, download) values($1, $2) on conflict(key) do update set download = $2")
         .bind(key)

@@ -41,8 +41,8 @@ export const load: PageServerLoad = async ({ url }) => {
 	return {
 		q,
 		...queue,
-		// Describing every playlist takes the engine seconds, so it streams in
-		// after the rest of the page.
+		// Describing every playlist reads all their tracks, the slowest of these
+		// reads, so it streams in after the rest of the page.
 		spotify: read<SpotifyStatus>(spotifyStatus),
 		activity,
 		found,
