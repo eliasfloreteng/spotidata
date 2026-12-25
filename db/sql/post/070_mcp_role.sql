@@ -2,9 +2,10 @@
 --
 -- That endpoint is deliberately unauthenticated — an OAuth proxy fronts it in
 -- deployment — so "read-only" is enforced by Postgres rather than by parsing
--- the statement: each query runs in a READ ONLY transaction that first does
--- `SET LOCAL ROLE spotidata_mcp`. Without the role switch the app connects as
--- the database owner, whose privileges bypass every REVOKE below.
+-- the statement: each query runs in a READ ONLY transaction on a connection
+-- logged in as this role. Never `SET ROLE` to it from the app's own login: that
+-- session can switch back, to an owner whose privileges bypass every REVOKE
+-- below. The app sets the password and allows the login (src/lib/server/mcp/pool.ts).
 --
 -- Re-applied after every migration (db:migrate runs db/sql/post last), which is
 -- what keeps tables added by a later migration readable.
@@ -16,7 +17,7 @@ BEGIN
   END IF;
 END $$;
 
--- SET ROLE is only permitted for a role the session user is a member of.
+-- describe_schema runs as the app and shows what a member of this role can read.
 GRANT spotidata_mcp TO CURRENT_USER;
 
 GRANT USAGE ON SCHEMA public TO spotidata_mcp;

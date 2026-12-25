@@ -270,9 +270,9 @@ empty and single-point cases that are easy to get wrong.
 **`/api/mcp` hands the database to an AI client** over the Model Context
 Protocol: one `query` tool running read-only SQL, plus `describe_schema` and
 `get_business_rules`. Read-only is enforced by Postgres — every statement runs
-in a `BEGIN READ ONLY` transaction under `SET LOCAL ROLE spotidata_mcp`, a role
-granted `SELECT` and nothing else, which also puts the OAuth tables out of
-reach. It reads the engine's `deckhand` tables too (the downloaded files,
+in a `BEGIN READ ONLY` transaction on a connection logged in as `spotidata_mcp`,
+a role granted `SELECT` and nothing else, which also puts the OAuth tables out
+of reach. It reads the engine's `deckhand` tables too (the downloaded files,
 their tempo and key, the downloads), but not the phones it notifies or the
 download sources' passes. Statement-inspecting allowlists were not considered: they have to be
 right about every way of spelling a write, forever.

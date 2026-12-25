@@ -1,7 +1,8 @@
 import { sql } from 'drizzle-orm';
-import pg, { type QueryArrayResult } from 'pg';
-import { appPool, query } from '../db/index.ts';
+import pg, { type PoolClient } from 'pg';
+import { query } from '../db/index.ts';
 import { config } from '../config.ts';
+import { connectAsMcpRole } from './pool.ts';
 
 /**
  * Runs a client-supplied statement.
@@ -11,13 +12,16 @@ import { config } from '../config.ts';
  * writing a write, forever, and it is wrong the first time someone sends a CTE
  * with a DML branch. Instead:
  *
+ *   its own login        the session is a role granted SELECT and nothing else
+ *                        (db/sql/post/070_mcp_role.sql), so the OAuth tables are
+ *                        out of reach and there is no other role to switch to.
+ *                        This is the boundary; the rest is defence in depth
  *   BEGIN READ ONLY      rejects every write, including DDL and functions that
  *                        write, at the point of execution
- *   SET LOCAL ROLE       drops the app's ownership privileges for a role granted
- *                        SELECT and nothing else (db/sql/post/070_mcp_role.sql),
- *                        which also puts the OAuth tables out of reach
- *   statement_timeout    a cartesian join cannot hold a pool connection open
- *   ROLLBACK, always     nothing a query did to session state survives it
+ *   one statement        the extended protocol refuses a second one, so nothing
+ *                        can end the transaction and carry on outside it
+ *   statement_timeout    a cartesian join cannot hold a connection open
+ *   closed after use     nothing a query did to its session reaches the next
  */
 
 export const DEFAULT_LIMIT = 200;
@@ -33,11 +37,6 @@ function loadTypeNames(): Promise<Map<number, string>> {
 		.then((rows) => new Map(rows.map((r) => [r.oid, r.name])))
 		.catch(() => new Map<number, string>());
 	return typeNames;
-}
-
-/** Postgres identifiers are quoted, not interpolated, even for our own config. */
-function quoteIdent(name: string): string {
-	return `"${name.replaceAll('"', '""')}"`;
 }
 
 const { types: pgTypes } = pg;
@@ -102,6 +101,9 @@ function explain(err: unknown, statement: string): string {
 	if (e.code === '42501') {
 		return `Permission denied. The MCP role can read the library tables but not the OAuth tables, nor the engine's deckhand.devices and deckhand.meta, and cannot write anything. (${e.message})`;
 	}
+	if (e.code === '42601' && /multiple commands/i.test(e.message)) {
+		return 'Send one statement per call. Use CTEs or UNION ALL to combine queries.';
+	}
 	if (e.code === '42704' && /role .* does not exist/i.test(e.message)) {
 		return `The read-only role is missing — run \`bun run db:sql\` to apply db/sql/post/070_mcp_role.sql. (${e.message})`;
 	}
@@ -121,25 +123,32 @@ function explain(err: unknown, statement: string): string {
 	return parts.join('\n');
 }
 
+async function connect(statement: string): Promise<PoolClient> {
+	try {
+		return await connectAsMcpRole();
+	} catch (err) {
+		throw new SqlError(explain(err, statement));
+	}
+}
+
 export async function runReadOnly(statement: string, limit: number): Promise<string> {
 	const capped = Math.min(Math.max(1, Math.trunc(limit)), MAX_LIMIT);
 	const types = await loadTypeNames();
-	const client = await appPool.connect();
+	const client = await connect(statement);
 	const started = performance.now();
 
 	try {
 		await client.query('begin read only');
 		await client.query(`set local statement_timeout = ${config.mcp.statementTimeoutMs}`);
-		await client.query(`set local role ${quoteIdent(config.mcp.role)}`);
 
 		// rowMode 'array' keeps column order and survives duplicate names, which
 		// `select a.*, b.*` produces constantly.
-		const raw = await client.query({ text: statement, rowMode: 'array', types: asWritten });
-
-		// Several statements in one string come back as an array of results; the
-		// last one that returned columns is the one that was asked about.
-		const results = (Array.isArray(raw) ? raw : [raw]) as QueryArrayResult<unknown[]>[];
-		const result = [...results].reverse().find((r) => r.fields?.length > 0) ?? results.at(-1)!;
+		const result = await client.query<unknown[]>({
+			text: statement,
+			rowMode: 'array',
+			types: asWritten,
+			queryMode: 'extended'
+		});
 		const elapsedMs = Math.round(performance.now() - started);
 
 		const rows = result.rows ?? [];
@@ -173,9 +182,6 @@ export async function runReadOnly(statement: string, limit: number): Promise<str
 	} catch (err) {
 		throw new SqlError(explain(err, statement));
 	} finally {
-		// The transaction is aborted on error and untouched on success; either way
-		// nothing it did — including SET LOCAL — outlives the rollback.
-		await client.query('rollback').catch(() => {});
-		client.release();
+		client.release(true);
 	}
 }
