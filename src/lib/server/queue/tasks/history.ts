@@ -4,6 +4,7 @@ import { db } from '../../db/index.ts';
 import { loadSettings } from '../../settings.ts';
 import { getRecentlyPlayed, getTracks, BATCH } from '../../spotify/endpoints.ts';
 import { SpotifyAuthExpired, SpotifyRateLimited } from '../../spotify/errors.ts';
+import type { PlayHistoryItem } from '../../spotify/types.ts';
 import { upsertFullTracks } from '../../ingest/upsert-tracks.ts';
 import { storeRaw } from '../../ingest/raw.ts';
 import {
@@ -35,6 +36,39 @@ export const importHistory: Task = async (payload) => {
 // ------------------------------------------------------------------- poll
 
 /**
+ * When the stream ended, in whole seconds, so a later import of the same play
+ * collides on the unique key instead of doubling it.
+ */
+function endedAt(item: PlayHistoryItem): string {
+	const at = new Date(item.played_at);
+	at.setUTCMilliseconds(0);
+	return at.toISOString();
+}
+
+/**
+ * The items the log does not hold yet. The conditions are those of
+ * `plays_event_uq` for a polled row, so what is dropped here is only what the
+ * insert would have refused. A play whose track the catalog lacks is kept: the
+ * answer carries that track, and this is how the catalog gets it.
+ */
+async function withoutKnownPlays(items: PlayHistoryItem[]): Promise<PlayHistoryItem[]> {
+	const keys = items.map((item, i) => ({ i, playedAt: endedAt(item), itemUri: item.track.uri }));
+	const { rows } = await db.execute<{ i: number }>(sql`
+		select v.i
+		  from jsonb_to_recordset(${JSON.stringify(keys)}::jsonb) as v(
+		         i int, "playedAt" timestamptz, "itemUri" text
+		       )
+		  join plays p
+		    on p.played_at = v."playedAt"
+		   and p.item_uri = v."itemUri"
+		   and p.ms_played is null
+		   and p.track_id is not null
+	`);
+	const known = new Set(rows.map((r) => r.i));
+	return items.filter((_, i) => !known.has(i));
+}
+
+/**
  * Fetches whatever `/me/player/recently-played` has that we do not.
  *
  * The watermark is the newest polled play rather than the newest play of any
@@ -43,6 +77,12 @@ export const importHistory: Task = async (payload) => {
  * and the endpoint caps at 50 items regardless, so a long gap simply loses its
  * middle — the import is the only cure for that, and it is why this runs on a
  * short cron rather than only during a sync.
+ *
+ * The stored time has lost its milliseconds, so the newest play itself comes
+ * back on every poll. Moving the watermark past it would lose another play that
+ * ended in the same second, so it is recognised and dropped instead, before
+ * anything is written: rewriting its track would move `dataVersion()` and have
+ * the overview recomputed though nothing was played.
  */
 export async function pollRecentPlays(): Promise<{ fetched: number; inserted: number }> {
 	const { rows } = await db.execute<{ newest: string | null }>(sql`
@@ -51,8 +91,11 @@ export async function pollRecentPlays(): Promise<{ fetched: number; inserted: nu
 	const newest = rows[0]?.newest ? new Date(rows[0].newest) : null;
 
 	const page = await getRecentlyPlayed(newest ? newest.getTime() : undefined);
-	const items = page.items ?? [];
-	if (items.length === 0) return { fetched: 0, inserted: 0 };
+	const returned = page.items ?? [];
+	if (returned.length === 0) return { fetched: 0, inserted: 0 };
+
+	const items = await withoutKnownPlays(returned);
+	if (items.length === 0) return { fetched: returned.length, inserted: 0 };
 
 	// The tracks come back as full objects, so the catalog learns them for free
 	// — no resolve pass needed for anything played in the last 50 streams.
@@ -65,12 +108,8 @@ export async function pollRecentPlays(): Promise<{ fetched: number; inserted: nu
 	}
 
 	const plays: PlayInput[] = items.map((item) => {
-		const at = new Date(item.played_at);
-		// Whole seconds, so a later import of the same play collides on the
-		// unique key instead of doubling it.
-		at.setUTCMilliseconds(0);
 		return {
-			playedAt: at.toISOString(),
+			playedAt: endedAt(item),
 			// Unreported, and deliberately not guessed at here: the column holds
 			// what Spotify said, and `estimate_poll_durations()` writes what the
 			// spacing of the log implies into `estimated_ms` once the rows are
@@ -101,7 +140,7 @@ export async function pollRecentPlays(): Promise<{ fetched: number; inserted: nu
 		await estimatePollDurations();
 		await refreshPlayStats();
 	}
-	return { fetched: items.length, inserted };
+	return { fetched: returned.length, inserted };
 }
 
 /** The cron entry. A rate limit or an expired grant waits for the next tick. */
