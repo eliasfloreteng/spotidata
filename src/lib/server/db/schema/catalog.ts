@@ -142,6 +142,7 @@ export const albums = table(
 		detailLevel: text().$type<DetailLevel>().notNull().default('simplified'),
 		/** True once every one of `totalTracks` rows exists in spotify_tracks. */
 		tracksComplete: boolean().notNull().default(false),
+		/** When the whole track list was last read; null has the sync read it again if it is short. */
 		tracksFetchedAt: ts(),
 		albumGroupId: text().references(() => albumGroups.id, { onDelete: 'set null' }),
 		...provenance

@@ -99,7 +99,7 @@
 
 	{#if !album.tracksComplete && tracks.length < totalTracks}
 		<p class="warnline faint small">
-			Showing {num(tracks.length)} of {num(totalTracks)} tracks — the rest have not been fetched yet.
+			Showing {num(tracks.length)} of {num(totalTracks)} tracks — the rest are filed under another edition, or not fetched yet.
 		</p>
 	{/if}
 

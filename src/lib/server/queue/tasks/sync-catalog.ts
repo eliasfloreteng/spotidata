@@ -9,9 +9,9 @@ import {
 	BATCH,
 	PAGE
 } from '../../spotify/endpoints.ts';
-import { upsertFullAlbums } from '../../ingest/upsert-albums.ts';
+import { markTracksFetched, upsertFullAlbums } from '../../ingest/upsert-albums.ts';
 import type { SimplifiedTrack } from '../../spotify/types.ts';
-import { upsertFullArtists } from '../../ingest/upsert-artists.ts';
+import { upsertFullArtists, upsertSimplifiedArtists } from '../../ingest/upsert-artists.ts';
 import { upsertFullTracks, upsertSimplifiedTracks } from '../../ingest/upsert-tracks.ts';
 import { storeRaw } from '../../ingest/raw.ts';
 import { runLeafTask, seedBatchJobs, spotifyJob } from '../helpers.ts';
@@ -35,6 +35,9 @@ interface BatchPayload {
  * one endpoint covers both "complete the album metadata" and "fetch all its
  * tracks" for the ~99% of albums with ≤50 tracks. 24k albums cost ~1,200
  * requests rather than 24,000.
+ *
+ * An album whose whole list has been read is not asked for again even if it
+ * stays short of its total, until that total changes (`tracks_fetched_at`).
  */
 export const seedAlbums: Task = async (payload, helpers) => {
 	const { runId } = payload as RunPayload;
@@ -45,7 +48,8 @@ export const seedAlbums: Task = async (payload, helpers) => {
 		  join spotify_tracks st on st.id = lt.track_id
 		  left join albums a on a.id = st.album_id
 		 where st.album_id is not null
-		   and (a.id is null or a.detail_level = 'simplified' or not a.tracks_complete)
+		   and (a.id is null or a.detail_level = 'simplified'
+		        or (not a.tracks_complete and a.tracks_fetched_at is null))
 	`);
 	const ids = rows.map((r) => r.album_id);
 
@@ -74,6 +78,16 @@ export const albumsBatch: Task = async (payload, helpers) => {
 			const found = albums.filter((a): a is NonNullable<typeof a> => a !== null);
 			if (found.length === 0) return 0;
 
+			// Every artist of the batch in ONE sorted statement first. The writes
+			// below upsert artists album by album, and two batches that share some
+			// of them would each lock part of the set and wait on the other's.
+			await upsertSimplifiedArtists(
+				found.flatMap((a) => [
+					...(a.artists ?? []),
+					...(a.tracks?.items ?? []).flatMap((t) => t.artists ?? [])
+				]),
+				tx
+			);
 			await upsertFullAlbums(found, tx);
 			await storeRaw('album', found.map((a) => ({ id: a.id, payload: a })), tx);
 
@@ -89,6 +103,10 @@ export const albumsBatch: Task = async (payload, helpers) => {
 				// Only the rare long album (box sets, DJ mixes) needs paging.
 				if (album.tracks?.next) overflow.push(album.id);
 			}
+			await markTracksFetched(
+				found.map((a) => ({ id: a.id, listed: a.tracks?.items?.length ?? 0 })),
+				tx
+			);
 
 			if (overflow.length > 0) {
 				const specs: AddJobsJobSpec[] = overflow.map((albumId) => ({
@@ -126,8 +144,8 @@ export const albumTracks: Task = async (payload, helpers) => {
 			return items;
 		},
 		write: async (tx, items) => {
-			if (items.length === 0) return 0;
 			await upsertSimplifiedTracks(items, albumId, tx);
+			await markTracksFetched([{ id: albumId, listed: PAGE.albumTracks + items.length }], tx);
 			return items.length;
 		}
 	});
@@ -219,7 +237,7 @@ export const tracksHydrate: Task = async (payload, helpers) => {
 		write: async (tx, { tracks }) => {
 			const found = tracks.filter((t): t is NonNullable<typeof t> => t !== null);
 			if (found.length === 0) return 0;
-			await upsertFullTracks(found, tx);
+			await upsertFullTracks(found, tx, { listed: true });
 			await storeRaw(
 				'track',
 				found.filter((t) => t.id).map((t) => ({ id: t.id!, payload: t })),
