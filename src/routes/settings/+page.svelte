@@ -1,11 +1,22 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import type { SubmitFunction } from '@sveltejs/kit';
 	import { spotifyLink } from '$lib/utils/spotify-uri.ts';
 	import { num, shortDate } from '$lib/utils/format.ts';
 
 	let { data, form } = $props();
 
 	let scheme = $state(data.settings['links.scheme']);
+
+	/**
+	 * Without the reset `enhance` does by default. The fields get their values as
+	 * properties, so a reset empties them, and the next save would store every
+	 * checkbox as off.
+	 */
+	const save: SubmitFunction =
+		() =>
+		({ update }) =>
+			update({ reset: false });
 
 	// Live preview so the effect of the toggle is obvious before saving.
 	const preview = $derived(spotifyLink('track', '11dFghVXANMlKmJXsNCbNl', scheme));
@@ -66,7 +77,7 @@
 	{/if}
 </section>
 
-<form method="POST" action="?/save" use:enhance>
+<form method="POST" action="?/save" use:enhance={save}>
 	<section class="card">
 		<h2>Links</h2>
 		<p class="faint small">How every "Open in Spotify" link behaves across the app.</p>
