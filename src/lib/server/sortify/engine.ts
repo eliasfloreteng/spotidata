@@ -214,17 +214,31 @@ export async function loadLibrary(options: EngineOptions = DEFAULT_ENGINE): Prom
 		`),
 		eligiblePlaylists(),
 		// A radio is fetched for one Spotify copy of a recording; its tracks are
-		// matched to the library by Spotify id, else by ISRC.
+		// matched to the library by Spotify id, else by ISRC where the catalog has
+		// no recording for that id. Most rows match neither, so they are dropped by
+		// joining the library's few tracks first (`linked`), before anything is
+		// looked up in the whole catalog.
 		options.radio
 			? query<{ seed: string; recording: string }>(sql`
-				select distinct st.canonical_track_id as seed, coalesce(rt.canonical_track_id, ct.id) as recording
-				  from song_radio_tracks srt
-				  join spotify_tracks st on st.id = srt.seed_track_id
-				  left join spotify_tracks rt on rt.id = srt.track_id
-				  left join canonical_tracks ct on rt.canonical_track_id is null and ct.isrc = srt.isrc
-				 where st.canonical_track_id in (select canonical_track_id from library_canonical)
-				   and coalesce(rt.canonical_track_id, ct.id) in (select canonical_track_id from library_canonical)
-				   and coalesce(rt.canonical_track_id, ct.id) <> st.canonical_track_id
+				with lib as materialized (
+				  select st.id, st.canonical_track_id as recording
+				    from library_canonical lc
+				    join spotify_tracks st on st.canonical_track_id = lc.canonical_track_id
+				), linked as materialized (
+				  select srt.seed_track_id, srt.track_id, t.recording as by_id, ct.id as by_isrc
+				    from song_radio_tracks srt
+				    left join lib t on t.id = srt.track_id
+				    left join (canonical_tracks ct join library_canonical lc on lc.canonical_track_id = ct.id)
+				      on ct.isrc = srt.isrc
+				   where t.id is not null or ct.id is not null
+				)
+				select distinct s.recording as seed, coalesce(l.by_id, l.by_isrc) as recording
+				  from linked l
+				  join lib s on s.id = l.seed_track_id
+				 where coalesce(l.by_id, l.by_isrc) <> s.recording
+				   and (l.by_id is not null or not exists (
+				     select 1 from spotify_tracks rt
+				      where rt.id = l.track_id and rt.canonical_track_id is not null))
 			`)
 			: Promise.resolve([]),
 		options.sound
