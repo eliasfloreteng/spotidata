@@ -2,11 +2,16 @@ import { sql } from 'drizzle-orm';
 import { query } from '../db/index.ts';
 
 /**
- * Tables that move often and say nothing about what the stats show: the rate
- * limiter and its call counts move on every Spotify request, the sync tables
- * on every step of a run, Sortify's on every card, and the song radios
- * through a backfill that asks Spotify for one every few seconds. Leaving them
- * in would make the version move far more often than the data does.
+ * Tables that no query of the overview reads, not even through a view or a
+ * function, and that move often or for reasons of their own: the rate limiter
+ * and its call counts on every Spotify request, the sync tables on every step
+ * of a run, Sortify's on every card, the song radios through a backfill that
+ * asks Spotify for one every few seconds, the automations' every hour,
+ * Discover's after a sync. Counting them would recompute the overview for
+ * nothing.
+ *
+ * An overview query that starts to read one has to take it off this list, or
+ * the page shows old numbers for up to an hour.
  */
 const UNREAD = [
 	'api_call_stats',
@@ -19,11 +24,25 @@ const UNREAD = [
 	'sync_phases',
 	'sync_events',
 	'song_radios',
-	'song_radio_tracks'
+	'song_radio_tracks',
+	'playlist_automations',
+	'automation_sources',
+	'automation_added_tracks',
+	'discovered_playlists',
+	'discovered_playlist_tracks',
+	'discover_fresh_tracks',
+	'discover_fresh_offers',
+	'discover_fresh_batches',
+	'spotify_users',
+	'followed_artists',
+	'saved_albums',
+	'artist_genres',
+	'album_groups',
+	'play_imports'
 ];
 
 /**
- * A key that moves whenever data the pages show is written, however it is
+ * A key that moves whenever data the overview shows is written, however it is
  * written: a sync, the history poll, an import, an automation or the engine
  * keeping a playlist all land somewhere here, and no write path has to
  * remember to announce itself.

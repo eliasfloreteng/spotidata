@@ -2,9 +2,9 @@ import { eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { playlistImages, playlistTracks, playlists } from '../db/schema/index.ts';
 import { isFullTrack, type PlaylistTrackItem, type SimplifiedPlaylist } from '../spotify/types.ts';
-import { chunkIds, chunkRows, dedupeBy, withTx, type Executor } from './_bulk.ts';
+import { chunkIds, chunkRows, dedupeBy, withTx, wouldChange, type Executor } from './_bulk.ts';
 import { isCatalogTrack, upsertFullTracks } from './upsert-tracks.ts';
-import { upsertPublicUser } from './upsert-users.ts';
+import { upsertPublicUsers } from './upsert-users.ts';
 
 /**
  * Playlist metadata only. `itemsSyncedSnapshotId` / `itemsSyncedAt` are
@@ -25,14 +25,8 @@ export async function upsertPlaylists(
 	const list = dedupeBy(input, (p) => p.id);
 	if (list.length === 0) return;
 
-	// Owners are the FK target and number in the dozens even for hundreds of
-	// playlists, so the per-row path in upsert-users is fine here.
-	for (const owner of dedupeBy(
-		list.map((p) => p.owner).filter((o) => o?.id != null),
-		(o) => o.id
-	)) {
-		await upsertPublicUser(owner);
-	}
+	// Owners are the FK target.
+	await upsertPublicUsers(list.map((p) => p.owner).filter((o) => o?.id != null));
 
 	const rows = list.map((p) => ({
 		id: p.id,
@@ -49,6 +43,23 @@ export async function upsertPlaylists(
 		externalUrls: p.external_urls ?? {}
 	}));
 
+	const set = {
+		name: sql`excluded.name`,
+		description: sql`coalesce(excluded.description, ${playlists.description})`,
+		ownerId: sql`coalesce(excluded.owner_id, ${playlists.ownerId})`,
+		isOwned: sql`excluded.is_owned`,
+		collaborative: sql`excluded.collaborative`,
+		// null means "not visible to us", not "made private".
+		public: sql`coalesce(excluded.public, ${playlists.public})`,
+		snapshotId: sql`excluded.snapshot_id`,
+		totalTracks: sql`coalesce(excluded.total_tracks, ${playlists.totalTracks})`,
+		href: sql`coalesce(excluded.href, ${playlists.href})`,
+		uri: sql`coalesce(excluded.uri, ${playlists.uri})`,
+		externalUrls: sql`coalesce(nullif(excluded.external_urls, '{}'::jsonb), ${playlists.externalUrls})`,
+		// Seeing it in the listing again is proof it came back.
+		removedAt: listed ? sql`null::timestamptz` : sql`${playlists.removedAt}`
+	};
+
 	await withTx(on, async (tx) => {
 		for (const part of chunkRows(rows)) {
 			await tx
@@ -56,23 +67,10 @@ export async function upsertPlaylists(
 				.values(part)
 				.onConflictDoUpdate({
 					target: playlists.id,
-					set: {
-						name: sql`excluded.name`,
-						description: sql`coalesce(excluded.description, ${playlists.description})`,
-						ownerId: sql`coalesce(excluded.owner_id, ${playlists.ownerId})`,
-						isOwned: sql`excluded.is_owned`,
-						collaborative: sql`excluded.collaborative`,
-						// null means "not visible to us", not "made private".
-						public: sql`coalesce(excluded.public, ${playlists.public})`,
-						snapshotId: sql`excluded.snapshot_id`,
-						totalTracks: sql`coalesce(excluded.total_tracks, ${playlists.totalTracks})`,
-						href: sql`coalesce(excluded.href, ${playlists.href})`,
-						uri: sql`coalesce(excluded.uri, ${playlists.uri})`,
-						externalUrls: sql`coalesce(nullif(excluded.external_urls, '{}'::jsonb), ${playlists.externalUrls})`,
-						// Seeing it in the listing again is proof it came back.
-						removedAt: listed ? null : sql`${playlists.removedAt}`,
-						updatedAt: sql`now()`
-					}
+					set: { ...set, updatedAt: sql`now()` },
+					// The engine has the whole listing read every ten minutes, and
+					// nearly every time nothing in it has changed.
+					setWhere: wouldChange(playlists, set)
 				});
 		}
 
@@ -148,9 +146,38 @@ export async function replacePlaylistItems(
 	});
 }
 
+/**
+ * What makes a cover the same cover. Spotify serves some of them from a pool of
+ * CDN hosts (`image-cdn-ak`, `image-cdn-fa`, …) and names a different one from
+ * one response to the next; the path is the image's id and works on them all.
+ */
+function coverKey(img: { url: string; width: number | null; height: number | null }): string {
+	const url = img.url.replace(/^https:\/\/image-cdn-[a-z0-9]+\.spotifycdn\.com\//, 'image-cdn:');
+	return JSON.stringify([url, img.width ?? null, img.height ?? null]);
+}
+
+/** Replaces the covers that differ from the stored ones, and writes nothing for the rest. */
 async function replacePlaylistImages(tx: Executor, list: SimplifiedPlaylist[]): Promise<void> {
 	// `images` is null for playlists whose cover Spotify has not rendered yet.
-	const withImages = list.filter((p) => p.images?.length);
+	const sent = list.filter((p) => p.images?.length);
+	if (sent.length === 0) return;
+
+	const stored = new Map<string, string[]>();
+	for (const ids of chunkIds(sent.map((p) => p.id))) {
+		const rows = await tx
+			.select()
+			.from(playlistImages)
+			.where(inArray(playlistImages.playlistId, ids))
+			.orderBy(playlistImages.playlistId, playlistImages.position);
+		for (const row of rows) {
+			const keys = stored.get(row.playlistId);
+			if (keys) keys.push(coverKey(row));
+			else stored.set(row.playlistId, [coverKey(row)]);
+		}
+	}
+	const withImages = sent.filter(
+		(p) => stored.get(p.id)?.join() !== (p.images ?? []).map(coverKey).join()
+	);
 	if (withImages.length === 0) return;
 
 	for (const ids of chunkIds(withImages.map((p) => p.id))) {
