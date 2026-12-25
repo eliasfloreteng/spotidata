@@ -1,0 +1,1 @@
+ALTER TABLE "saved_tracks" ADD COLUMN "seen_run_id" bigint;

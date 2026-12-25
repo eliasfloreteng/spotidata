@@ -147,7 +147,9 @@ sync of ~70k tracks costs ~2,600 requests rather than ~170,000.
 **Incremental sync** uses two levers: playlist `snapshot_id` gating, and the
 newest-first `added_at` watermark on `/me/tracks`. A no-change resync makes
 **17 requests**. Early stop cannot see removals, so a count mismatch forces a
-full pass and cron runs a full reconciliation weekly.
+full pass and cron runs a full reconciliation weekly. A full pass ends by asking
+Spotify about each liked song it did not list (`/me/tracks/contains`), and only
+a no marks it removed: a page can come back short or shift while it is read.
 
 **Rate limiting lives in Postgres** — a token bucket plus a circuit breaker.
 In memory it would evaporate on restart, and a `Retry-After` measured in hours

@@ -22,7 +22,8 @@ import type {
 export const BATCH = {
 	tracks: 50,
 	albums: 20,
-	artists: 50
+	artists: 50,
+	savedTracks: 50
 } as const;
 
 export const PAGE = {
@@ -38,6 +39,10 @@ export const me = () => spotifyGet<PrivateUser>('/me');
 
 export const getSavedTracks = (offset: number, limit = PAGE.savedTracks) =>
 	spotifyGet<Paging<SavedTrack>>('/me/tracks', { query: { limit, offset } });
+
+/** Whether each of up to 50 tracks is in Liked Songs, in the order asked. */
+export const checkSavedTracks = (ids: string[]) =>
+	spotifyGet<boolean[]>('/me/tracks/contains', { query: { ids: ids.join(',') } });
 
 export const getSavedAlbums = (offset: number, limit = PAGE.savedAlbums) =>
 	spotifyGet<Paging<SavedAlbum>>('/me/albums', { query: { limit, offset } });

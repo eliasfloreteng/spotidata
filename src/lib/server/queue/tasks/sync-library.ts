@@ -1,7 +1,7 @@
-import type { Task, AddJobsJobSpec } from 'graphile-worker';
+import type { Task, AddJobsJobSpec, JobHelpers } from 'graphile-worker';
 import { sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
-import { textArray, timestamptzArray, notIn } from '../../db/arrays.ts';
+import { anyOf, textArray, timestamptzArray, notIn } from '../../db/arrays.ts';
 import type { Executor } from '../../ingest/_bulk.ts';
 import { savedTracks, savedAlbums, followedArtists } from '../../db/schema/index.ts';
 import {
@@ -10,8 +10,12 @@ import {
 	getFollowedArtists,
 	getMyPlaylists,
 	getPlaylistItems,
+	checkSavedTracks,
+	chunk,
+	BATCH,
 	PAGE
 } from '../../spotify/endpoints.ts';
+import { SpotifyApiError, SpotifyForbidden, SpotifyNotFound } from '../../spotify/errors.ts';
 import { upsertFullTracks } from '../../ingest/upsert-tracks.ts';
 import { upsertFullAlbums } from '../../ingest/upsert-albums.ts';
 import { upsertFullArtists } from '../../ingest/upsert-artists.ts';
@@ -139,13 +143,14 @@ export const syncProfile: Task = async (payload, helpers) => {
  * Incremental mode exploits the fact that /me/tracks is ordered newest-first:
  * we stop as soon as a page is entirely older than the newest `added_at` we
  * already have, which usually means one request instead of 204. Removals are
- * invisible to that early stop, so a count mismatch triggers a full pass.
+ * invisible to that early stop, so a count mismatch triggers a full pass, which
+ * ends by looking for them (`likedRemoved`).
  */
 export const seedLiked: Task = async (payload, helpers) => {
 	const { runId, mode } = payload as RunPayload;
 
 	const first = await getSavedTracks(0);
-	await db.transaction((tx) => ingestSavedTracks(tx, first.items));
+	await db.transaction((tx) => ingestSavedTracks(tx, runId, first.items));
 
 	// `::text` then parse: raw SQL hands back timestamps as strings, and
 	// comparing a Date against one silently stringifies the Date and compares
@@ -179,7 +184,9 @@ export const seedLiked: Task = async (payload, helpers) => {
 	}
 
 	const pages = Math.ceil(first.total / PAGE.savedTracks);
-	await startPhase(runId, 'liked', Math.max(pages, 1));
+	// Page 0, read above even when there is nothing on it, the pages after it, and
+	// the look for removed songs that follows them.
+	await startPhase(runId, 'liked', Math.max(pages, 1) + 1);
 
 	// Page 0 is already ingested above; account for it.
 	await db.execute(sql`update sync_phases set done = done + 1 where run_id = ${runId} and key = 'liked'`);
@@ -198,6 +205,7 @@ export const seedLiked: Task = async (payload, helpers) => {
 	}
 
 	await logEvent(runId, 'info', `Liked songs: ${first.total} tracks over ${pages} pages`, null, 'liked');
+	await seedLikedRemoved(helpers, runId);
 };
 
 export const likedPage: Task = async (payload, helpers) => {
@@ -206,13 +214,95 @@ export const likedPage: Task = async (payload, helpers) => {
 		runId,
 		phase: 'liked',
 		fetch: () => getSavedTracks(offset),
-		write: (tx, page) => ingestSavedTracks(tx, page.items)
+		write: (tx, page) => ingestSavedTracks(tx, runId, page.items)
+	});
+	await seedLikedRemoved(helpers, runId);
+};
+
+/** Queues the look for removed songs once every page is in, and not before. */
+async function seedLikedRemoved(helpers: JobHelpers, runId: number): Promise<void> {
+	const { rows } = await db.execute(sql`
+		select 1 from sync_phases
+		 where run_id = ${runId} and key = 'liked' and done >= total - 1
+	`);
+	if (rows.length === 0) return;
+	await helpers.addJob('sync:liked-removed', { runId }, {
+		jobKey: `sync:${runId}:liked:removed`,
+		...spotifyJob
+	});
+}
+
+/**
+ * The end of a full pass: marks the songs that were un-liked as removed.
+ *
+ * A song the pass did not list may still be liked: a page can come back short,
+ * and un-liking a song while the pages are read moves the later ones up, one of
+ * them onto a page already read. So Spotify is asked about each, and only a
+ * plain no removes it. What could not be asked is kept for the next full pass.
+ */
+export const likedRemoved: Task = async (payload, helpers) => {
+	const { runId } = payload as { runId: number };
+	await runLeafTask(helpers, {
+		runId,
+		phase: 'liked',
+		fetch: async () => {
+			const { rows } = await db.execute<{ track_id: string }>(sql`
+				select track_id from saved_tracks
+				 where removed_at is null and (seen_run_id is null or seen_run_id < ${runId})
+				 order by track_id
+			`);
+			const unseen = rows.map((r) => r.track_id);
+			const gone: string[] = [];
+			let error: string | null = null;
+			for (const ids of chunk(unseen, BATCH.savedTracks)) {
+				const liked = await checkSavedTracks(ids).catch((err: unknown) => {
+					// Refused: the rest of the sync does not depend on this, so it goes on.
+					// Anything else (a rate limit, the network) is retried as for a page.
+					if (
+						err instanceof SpotifyApiError ||
+						err instanceof SpotifyForbidden ||
+						err instanceof SpotifyNotFound
+					) {
+						return err;
+					}
+					throw err;
+				});
+				if (!Array.isArray(liked) || liked.length !== ids.length) {
+					error = liked instanceof Error ? liked.message : 'Spotify did not answer for every song';
+					break;
+				}
+				gone.push(...ids.filter((_, i) => liked[i] === false));
+			}
+			return { unseen: unseen.length, gone, error };
+		},
+		write: async (tx, { unseen, gone, error }) => {
+			if (gone.length > 0) {
+				await tx.execute(sql`
+					update saved_tracks set removed_at = now()
+					 where removed_at is null and track_id = ${anyOf(gone)}
+				`);
+			}
+			if (unseen > 0) {
+				await logEvent(
+					runId,
+					error ? 'warn' : 'info',
+					`Liked songs: ${gone.length} removed of ${unseen} no longer listed`,
+					error ? { error } : null,
+					'liked'
+				);
+			}
+			return gone.length;
+		}
 	});
 };
 
 type SavedTrackItems = Awaited<ReturnType<typeof getSavedTracks>>['items'];
 
-async function ingestSavedTracks(tx: Executor, items: SavedTrackItems): Promise<number> {
+async function ingestSavedTracks(
+	tx: Executor,
+	runId: number,
+	items: SavedTrackItems
+): Promise<number> {
 	const withTrack = items.filter((i) => i.track !== null) as Array<{
 		added_at: string;
 		track: NonNullable<(typeof items)[number]['track']>;
@@ -236,10 +326,12 @@ async function ingestSavedTracks(tx: Executor, items: SavedTrackItems): Promise<
 
 	if (ids.length > 0) {
 		await tx.execute(sql`
-			insert into saved_tracks (track_id, added_at)
-			select * from unnest(${textArray(ids)}, ${timestamptzArray(addedAts)})
+			insert into saved_tracks (track_id, added_at, seen_run_id)
+			select t.*, ${runId}::bigint
+			  from unnest(${textArray(ids)}, ${timestamptzArray(addedAts)}) as t
 			on conflict (track_id) do update
-			   set added_at = excluded.added_at, removed_at = null
+			   set added_at = excluded.added_at, removed_at = null,
+			       seen_run_id = greatest(saved_tracks.seen_run_id, excluded.seen_run_id)
 		`);
 	}
 	return ids.length;
