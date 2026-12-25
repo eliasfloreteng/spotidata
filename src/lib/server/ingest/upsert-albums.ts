@@ -121,13 +121,24 @@ export async function upsertFullAlbums(input: FullAlbum[], on?: Executor): Promi
 }
 
 /**
- * Records that these albums' whole track lists have been read, so the sync
- * stops asking for the ones that stay short: some of what they list is stored
- * under another edition, and reading them again would not change that.
+ * Records that these albums' track lists have been read, so the sync stops
+ * asking for the ones that stay short: some of what they list is stored under
+ * another edition, and reading them again would not change that.
+ *
+ * `listed` is how many tracks the listing gave. Fewer than the album's total
+ * means it was not the whole list (more pages to come, or an incomplete
+ * answer), and the album stays due another read.
  */
-export async function markTracksFetched(ids: string[], on: Executor): Promise<void> {
-	if (ids.length === 0) return;
-	await on.update(albums).set({ tracksFetchedAt: sql`now()` }).where(inArray(albums.id, ids));
+export async function markTracksFetched(
+	read: Array<{ id: string; listed: number }>,
+	on: Executor
+): Promise<void> {
+	if (read.length === 0) return;
+	await on.execute(sql`
+		update albums a set tracks_fetched_at = now()
+		  from jsonb_to_recordset(${JSON.stringify(read)}::jsonb) as r(id text, listed int)
+		 where a.id = r.id and r.listed >= coalesce(a.total_tracks, 0)
+	`);
 }
 
 async function replaceAlbumArtists(tx: Executor, list: SimplifiedAlbum[]): Promise<void> {

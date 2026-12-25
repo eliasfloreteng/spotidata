@@ -103,8 +103,10 @@ export const albumsBatch: Task = async (payload, helpers) => {
 				// Only the rare long album (box sets, DJ mixes) needs paging.
 				if (album.tracks?.next) overflow.push(album.id);
 			}
-			const paged = new Set(overflow);
-			await markTracksFetched(found.map((a) => a.id).filter((id) => !paged.has(id)), tx);
+			await markTracksFetched(
+				found.map((a) => ({ id: a.id, listed: a.tracks?.items?.length ?? 0 })),
+				tx
+			);
 
 			if (overflow.length > 0) {
 				const specs: AddJobsJobSpec[] = overflow.map((albumId) => ({
@@ -143,7 +145,7 @@ export const albumTracks: Task = async (payload, helpers) => {
 		},
 		write: async (tx, items) => {
 			await upsertSimplifiedTracks(items, albumId, tx);
-			await markTracksFetched([albumId], tx);
+			await markTracksFetched([{ id: albumId, listed: PAGE.albumTracks + items.length }], tx);
 			return items.length;
 		}
 	});
