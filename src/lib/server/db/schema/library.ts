@@ -1,4 +1,4 @@
-import { boolean, index, integer, primaryKey, smallint, text } from 'drizzle-orm/pg-core';
+import { bigint, boolean, index, integer, primaryKey, smallint, text } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { table, ts, tsNow, externalUrls } from './_shared.ts';
 import { albums, artists, canonicalTracks, spotifyTracks } from './catalog.ts';
@@ -14,7 +14,9 @@ export const savedTracks = table(
 			.references(() => spotifyTracks.id, { onDelete: 'cascade' }),
 		addedAt: ts().notNull(),
 		/** Set when a reconciliation pass finds the track gone from Spotify. */
-		removedAt: ts()
+		removedAt: ts(),
+		/** The last sync run that found it in the liked songs; no key, as runs are pruned. */
+		seenRunId: bigint({ mode: 'number' })
 	},
 	(t) => [index('saved_tracks_added_ix').on(t.addedAt).where(sql`${t.removedAt} is null`)]
 );

@@ -6,6 +6,7 @@ import {
 	syncProfile,
 	seedLiked,
 	likedPage,
+	likedRemoved,
 	seedPlaylists,
 	playlistItems
 } from './sync-library.ts';
@@ -85,6 +86,7 @@ export const taskList: TaskList = {
 	'sync:profile': syncProfile,
 	'sync:seed-liked': seedLiked,
 	'sync:liked-page': likedPage,
+	'sync:liked-removed': likedRemoved,
 	'sync:seed-playlists': seedPlaylists,
 	'sync:playlist-items': playlistItems,
 
