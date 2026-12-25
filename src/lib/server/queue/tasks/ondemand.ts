@@ -122,7 +122,7 @@ async function fetchAlbum(id: string, depth: number): Promise<void> {
 		const found = tracks.filter((t): t is NonNullable<typeof t> => t !== null);
 		if (found.length === 0) continue;
 		await db.transaction(async (tx) => {
-			await upsertFullTracks(found, tx);
+			await upsertFullTracks(found, tx, { listed: true });
 			await storeRaw(
 				'track',
 				found.filter((t) => t.id).map((t) => ({ id: t.id!, payload: t })),

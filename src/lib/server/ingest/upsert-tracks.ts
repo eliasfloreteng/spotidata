@@ -42,8 +42,8 @@ function baseRow(t: CatalogTrack<SimplifiedTrack>, albumId: string | null) {
 
 const baseSet = {
 	name: sql`excluded.name`,
-	// A simplified track arrives from an album listing and knows its album; a
-	// full one carries it too. Neither may erase a known album.
+	// A full track names its own album, which outranks the one stored; an absent
+	// one may not erase it. Listings and hydration override this (`keepAlbum`).
 	albumId: sql`coalesce(excluded.album_id, ${spotifyTracks.albumId})`,
 	durationMs: sql`excluded.duration_ms`,
 	discNumber: sql`excluded.disc_number`,
@@ -64,11 +64,31 @@ const baseSet = {
 };
 
 /**
+ * For writes that may give a track an album but never move it to another.
+ *
+ * Spotify answers an album listing with relinked tracks: the ids of the same
+ * recordings on another edition. Both editions then list one track, which can
+ * sit on only one album, and whichever was read last took it from the other,
+ * on every sync. The first to list it keeps it.
+ */
+const keepAlbum = {
+	albumId: sql`coalesce(${spotifyTracks.albumId}, excluded.album_id)`
+};
+
+/**
  * Tracks from `/tracks?ids=`, saved tracks or playlist items — the only source
  * of ISRC and popularity. The nested album and artists are written at their own
  * (simplified) fidelity, so hydrating them later still has work to do.
+ *
+ * `listed` is for tracks fetched because an album listing named them. They stay
+ * on that album: moving the relinked ones to their own would empty the album
+ * that was just read.
  */
-export async function upsertFullTracks(input: FullTrack[], on?: Executor): Promise<void> {
+export async function upsertFullTracks(
+	input: FullTrack[],
+	on?: Executor,
+	{ listed = false } = {}
+): Promise<void> {
 	const list = dedupeBy(input.filter(isCatalogTrack), (t) => t.id);
 	if (list.length === 0) return;
 
@@ -109,6 +129,7 @@ export async function upsertFullTracks(input: FullTrack[], on?: Executor): Promi
 					target: spotifyTracks.id,
 					set: {
 						...baseSet,
+						...(listed ? keepAlbum : {}),
 						isrc: sql`coalesce(excluded.isrc, ${spotifyTracks.isrc})`,
 						popularity: sql`coalesce(excluded.popularity, ${spotifyTracks.popularity})`,
 						detailLevel: 'full' as const,
@@ -125,7 +146,8 @@ export async function upsertFullTracks(input: FullTrack[], on?: Executor): Promi
  * Tracks embedded in an album listing. They have no external_ids, popularity or
  * album of their own, so the write mentions neither isrc, popularity,
  * detail_level nor fetched_at: an omitted column leaves the stored value alone,
- * which is what keeps a re-listed album from undoing a hydration.
+ * which is what keeps a re-listed album from undoing a hydration. A track that
+ * already has an album stays on it, see `keepAlbum`.
  */
 export async function upsertSimplifiedTracks(
 	input: SimplifiedTrack[],
@@ -147,7 +169,7 @@ export async function upsertSimplifiedTracks(
 			await tx
 				.insert(spotifyTracks)
 				.values(part)
-				.onConflictDoUpdate({ target: spotifyTracks.id, set: baseSet });
+				.onConflictDoUpdate({ target: spotifyTracks.id, set: { ...baseSet, ...keepAlbum } });
 		}
 
 		await replaceTrackArtists(tx, list);

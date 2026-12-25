@@ -27,6 +27,8 @@ const simplifiedSet = {
 	releaseDate: sql`coalesce(excluded.release_date, ${albums.releaseDate})`,
 	releaseDatePrecision: sql`coalesce(excluded.release_date_precision, ${albums.releaseDatePrecision})`,
 	totalTracks: sql`coalesce(excluded.total_tracks, ${albums.totalTracks})`,
+	// A different total means the track list changed, so it is due another read.
+	tracksFetchedAt: sql`case when excluded.total_tracks <> ${albums.totalTracks} then null else ${albums.tracksFetchedAt} end`,
 	// Without a market context Spotify answers `[]`; that is silence, not a
 	// worldwide takedown, so it must not overwrite a populated list.
 	availableMarkets: sql`coalesce(nullif(excluded.available_markets, '{}'::text[]), ${albums.availableMarkets})`,
@@ -116,6 +118,16 @@ export async function upsertFullAlbums(input: FullAlbum[], on?: Executor): Promi
 		await replaceAlbumImages(tx, list);
 		await replaceAlbumGenres(tx, list);
 	});
+}
+
+/**
+ * Records that these albums' whole track lists have been read, so the sync
+ * stops asking for the ones that stay short: some of what they list is stored
+ * under another edition, and reading them again would not change that.
+ */
+export async function markTracksFetched(ids: string[], on: Executor): Promise<void> {
+	if (ids.length === 0) return;
+	await on.update(albums).set({ tracksFetchedAt: sql`now()` }).where(inArray(albums.id, ids));
 }
 
 async function replaceAlbumArtists(tx: Executor, list: SimplifiedAlbum[]): Promise<void> {
