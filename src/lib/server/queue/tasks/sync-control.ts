@@ -215,8 +215,7 @@ export const derive: Task = async (payload, helpers) => {
 	const { rows: groupRows } = await db.execute<{ groups: number; albums: number }>(
 		sql`select * from spotidata.refresh_album_groups()`
 	);
-	// Keep the planner honest after a bulk load; every chart depends on it.
-	await db.execute(sql`analyze`);
+	await analyzeAfterBulkLoad(runId);
 
 	await logEvent(
 		runId,
@@ -240,6 +239,22 @@ export const derive: Task = async (payload, helpers) => {
 	});
 };
 
+/**
+ * Keeps the planner honest after a bulk load; every chart depends on it. An
+ * incremental sync changes too little to need it, and autovacuum analyzes the
+ * tables it rewrites. The weekly full sync covers those that grow too slowly
+ * for autovacuum to notice, like `plays`.
+ */
+async function analyzeAfterBulkLoad(runId: number): Promise<void> {
+	const { rows } = await db.execute(sql`
+		select 1 from sync_runs
+		 where id = ${runId}
+		   and (mode <> 'incremental'
+		        or not exists (select 1 from sync_runs where status = 'completed'))
+	`);
+	if (rows.length > 0) await db.execute(sql`analyze`);
+}
+
 /** After hydration filled in ISRCs, regroup and rebuild, then finish. */
 export const canonicalizeFinal: Task = async (payload, helpers) => {
 	const { runId } = payload as { runId: number };
@@ -250,7 +265,7 @@ export const canonicalizeFinal: Task = async (payload, helpers) => {
 	await db.execute(sql`select spotidata.refresh_play_stats()`);
 	await db.execute(sql`select spotidata.refresh_album_completeness()`);
 	await db.execute(sql`select spotidata.refresh_album_groups()`);
-	await db.execute(sql`analyze`);
+	await analyzeAfterBulkLoad(runId);
 	await helpers.addJob('sync:finalize', { runId }, { jobKey: `sync:${runId}:finalize` });
 };
 
